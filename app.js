@@ -1752,7 +1752,9 @@ function renderMatchInfo(m, hi, ai){
   if(back) back.onclick = () => activateTab('tab-round');
 }
 
-function stepRound(dir){  const rounds = roundSet(roundDiv);
+function stepRound(dir){
+  roundTouched = true;
+  const rounds = roundSet(roundDiv);
   const i = rounds.indexOf(roundNum);
   const next = rounds[Math.max(0, Math.min(rounds.length - 1, i + dir))];
   if(next !== undefined && next !== roundNum){ roundNum = next; renderRound(); }
