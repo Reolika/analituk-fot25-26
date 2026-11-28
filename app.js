@@ -1342,8 +1342,54 @@ function adminStatus(text, ok){
   const el = $('#adminStatus'); if(!el) return;
   el.innerHTML = `<p class="note"${ok ? ' style="color:var(--green)"' : ''}>${text}</p>`;
 }
+async function renderAdminSync(){
+  const box = $('#adminSync'); if(!box) return;
+  if(!remoteConfigured()){ box.innerHTML = '<p class="note">Бэкенд не настроен.</p>'; return; }
+  if(!AUTH_IS_ADMIN || !remoteUserEmail()){
+    box.innerHTML = '<p class="note">Журнал синхронизации виден только администратору.</p>';
+    return;
+  }
+  box.innerHTML = '<p class="note">Загрузка…</p>';
+  try{
+    const info = await remoteLoadSyncInfo();
+    if(!info){ box.innerHTML = '<p class="note">Не удалось получить статус.</p>'; return; }
+    const logs = Array.isArray(info.log) ? info.log : [];
+    const st = Array.isArray(info.state) ? info.state[0] : null;
+    const fx = Array.isArray(info.fixtures) ? info.fixtures : [];
+    const live = fx.filter(f => f.status === 'live').length;
+    const done = fx.filter(f => f.status === 'finished').length;
+    const soon = fx.filter(f => f.status === 'scheduled').length;
+    const fmt = v => v ? new Date(v).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+
+    const tiles = `<div class="tiles">
+      <div class="tile"><div class="t-label">Квота сегодня</div><div class="t-value">${st ? st.requests_used + ' / ' + st.quota_limit : '—'}</div></div>
+      <div class="tile"><div class="t-label">Идут сейчас</div><div class="t-value">${live}</div></div>
+      <div class="tile"><div class="t-label">Завершены</div><div class="t-value">${done}</div></div>
+      <div class="tile"><div class="t-label">В расписании</div><div class="t-value">${soon}</div></div>
+    </div>`;
+
+    const rows = logs.length
+      ? `<table><tr><th>Когда</th><th>Режим</th><th>Итог</th><th>Матчей</th><th>Новых</th><th>Без привязки</th></tr>` +
+        logs.map(l => `<tr><td>${fmt(l.started_at)}</td><td>${esc(l.source || '')}</td>` +
+          `<td style="color:${l.ok ? '#4ade80' : '#f87171'}">${l.ok ? 'ок' : 'ошибка'}</td>` +
+          `<td>${l.fixtures_seen ?? 0}</td><td>${l.finished_added ?? 0}</td><td>${l.unmatched ?? 0}</td></tr>`).join('') +
+        '</table>'
+      : '<p class="note">Запусков ещё не было.</p>';
+
+    const lastLog = logs[0];
+    const err = st && st.last_error && (!lastLog || !lastLog.ok)
+      ? `<p class="note" style="color:#f87171">Последняя ошибка: ${esc(st.last_error)}</p>`
+      : '';
+    const last = st && st.last_run ? `<p class="note">Последний запуск: ${fmt(st.last_run)}</p>` : '';
+    box.innerHTML = tiles + err + rows + last;
+  }catch(e){
+    box.innerHTML = '<p class="note">Ошибка: ' + esc(String(e.message || e)) + '</p>';
+  }
+}
+
 async function renderAdmin(){
   if(!$('#adminStatus')) return;
+  renderAdminSync();
   const configured = remoteConfigured();
   const email = remoteUserEmail();
   const isAdmin = !!(email && AUTH_IS_ADMIN);
@@ -1386,6 +1432,7 @@ async function renderAdmin(){
   }
 }
 function bindAdmin(){
+  if($('#adminSyncRefresh')) $('#adminSyncRefresh').onclick = () => renderAdminSync();
   if($('#adminOpenAuth')) $('#adminOpenAuth').onclick = () => openAuth('login');
   if($('#adminLogout')) $('#adminLogout').onclick = async () => {
     await remoteSignOut();

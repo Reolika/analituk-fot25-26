@@ -162,6 +162,28 @@ async function remoteLoadFixtures(){
   return Array.isArray(rows) ? rows : [];
 }
 
+// Статус онлайн-синхронизации для админки: журнал, квота, состояние матчей.
+async function remoteLoadSyncInfo(){
+  if(!remoteConfigured()) return null;
+  const get = async (path) => {
+    try{
+      const res = await remoteAuthFetch(REMOTE.url + '/rest/v1/' + path, () => ({
+        headers: remoteHeaders(true)
+      }));
+      if(!res.ok) return null;
+      return await res.json().catch(() => null);
+    }catch(e){
+      return null;
+    }
+  };
+  const [log, state, fixtures] = await Promise.all([
+    get('sync_log?select=started_at,finished_at,source,ok,requests_used,fixtures_seen,finished_added,unmatched,message&order=started_at.desc&limit=5'),
+    get('sync_state?select=day,requests_used,quota_limit,last_run,last_error&id=eq.1'),
+    get('fixtures?select=league_code,status,round,kickoff_at')
+  ]);
+  return { log, state, fixtures };
+}
+
 async function remoteAddMatch(m){
   if(!remoteConfigured()) throw new Error('Бэкенд не настроен');
   if(!REMOTE.session) throw new Error('Требуется вход администратора');

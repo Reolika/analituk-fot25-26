@@ -131,6 +131,18 @@ insert into public.sync_state (id) values (1) on conflict (id) do nothing;
 alter table public.sync_state enable row level security;
 grant all on public.sync_state to service_role;
 
+-- 6. Админ читает счётчик квоты на сайте
+drop policy if exists "sync_state_read_admin" on public.sync_state;
+create policy "sync_state_read_admin" on public.sync_state
+  for select to authenticated
+  using (exists (select 1 from public.admins a where a.email = (auth.jwt() ->> 'email')));
+grant select on public.sync_state to authenticated;
+
+-- 7. Права service_role на запись финальных счетов в matches
+-- (без них режим day падает с 403 permission denied for table matches)
+grant select, insert, update, delete on public.matches to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 -- 5. Проверка
 select 'fixtures' as table_name, count(*) from public.fixtures
 union all

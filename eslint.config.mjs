@@ -38,7 +38,7 @@ const projectGlobals = [
   'remoteMergeMatches', 'remoteSignedIn', 'remotePredKey', 'remoteLoadMyHistory',
   'remoteReplaceMyHistory', 'remoteLoadMyPredictions', 'remoteReplaceMyPredictions',
   'remoteAuthFetch', 'remoteRefreshSession', 'refreshAdminRole', 'renderAccount',
-  'remoteLoadFixtures'
+  'remoteLoadFixtures', 'remoteLoadSyncInfo'
 ];
 
 // Объявления проекта становятся глобалами, поэтому no-redeclare по ним отключён:

@@ -70,7 +70,8 @@ async function bumpQuota(used: number, limit: number, today: string, day: string
       day: today,
       requests_used: next + spent,
       quota_limit: limit,
-      last_run: new Date().toISOString()
+      last_run: new Date().toISOString(),
+      last_error: null
     })
   });
 }
