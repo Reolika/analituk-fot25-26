@@ -2,7 +2,7 @@ window.onerror = function(msg, src, line, col){
   document.body.insertAdjacentHTML('afterbegin',
     '<div style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#d7141a;color:#fff;padding:10px;font-family:monospace;font-size:13px">ОШИБКА JS, строка ' + line + ': ' + msg + '</div>');
 };
-const KEY = 'rpl2627_db_v17';
+const KEY = 'rpl2627_db_v18';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pct = p => (p*100).toFixed(1)+'%';
