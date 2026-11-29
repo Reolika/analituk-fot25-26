@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Аналитика футбола России </title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230e7a37'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffffff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css?v=27">
+  <link rel="stylesheet" href="styles.css?v=32">
 
 </head>
 <body>
@@ -44,11 +44,12 @@
     <button class="drawer-close" id="drawerClose" type="button" aria-label="Закрыть меню">×</button>
   </div>
   <div class="drawer-menu" id="drawerMenu">
-    <button class="active" data-tab="tab-calc" type="button"><span class="ic ic-calc">λ</span>Калькулятор</button>
-    <button data-tab="tab-base" type="button"><span class="ic ic-db">▦</span>Данные и вероятности команд</button>
-    <button data-tab="tab-sim" type="button"><span class="ic ic-sim">⚡</span>Симуляция</button>
-    <button data-tab="tab-round" type="button"><span class="ic ic-round">▤</span>Туры</button>
-    <button data-tab="tab-val" type="button"><span class="ic ic-val">✓</span>Настройки</button>
+    <button class="active" data-tab="tab-home" type="button"><span class="ic ic-home"><img src="assets/icons/home.png" alt="Обзор"></span>Обзор</button>
+    <button data-tab="tab-calc" type="button"><span class="ic ic-calc"><img src="assets/icons/calc.png" alt="Калькулятор"></span>Калькулятор</button>
+    <button data-tab="tab-base" type="button"><span class="ic ic-db"><img src="assets/icons/db.png" alt="База команд"></span>Данные и вероятности команд</button>
+    <button data-tab="tab-sim" type="button"><span class="ic ic-sim"><img src="assets/icons/sim.png" alt="Симуляция"></span>Симуляция</button>
+    <button data-tab="tab-round" type="button"><span class="ic ic-round"><img src="assets/icons/round.png" alt="Туры"></span>Туры</button>
+    <button data-tab="tab-val" type="button"><span class="ic ic-val"><img src="assets/icons/val.png" alt="Настройки"></span>Настройки</button>
     <button data-tab="tab-admin" id="drawerAdmin" type="button" hidden><span class="ic ic-admin">🔒</span>Админка</button>
   </div>
   <div class="drawer-account" id="drawerAccount"></div>
@@ -85,9 +86,50 @@
 <datalist id="forms"></datalist>
 
   <!-- ВКЛАДКА 1: КАЛЬКУЛЯТОР -->
-  <section class="tab active" id="tab-calc">
+  <!-- ВКЛАДКА 0: ОБЗОР (главный экран) -->
+  <section class="tab active" id="tab-home">
+    <div class="card">
+      <h2 class="accent">Добро пожаловать</h2>
+      <p class="note">Аналитика РПЛ и ФНЛ на модели Пуассона. Выберите раздел: посчитайте прогноз матча, изучите команды, проиграйте сезон или следите за реальными турами с онлайн-результатами. Всё можно открыть и из меню по логотипу.</p>
+    </div>
+    <div class="home-grid">
+      <div class="home-card" data-go="tab-calc">
+        <span class="hc-ic"><img src="assets/icons/calc.png" alt="Калькулятор"></span>
+        <h3>Калькулятор исхода</h3>
+        <p>Прогноз матча: вероятности П1/Х/П2, ожидаемый счёт, шансы тоталов — для двух выбранных команд.</p>
+        <button class="btn" type="button">Открыть калькулятор</button>
+      </div>
+      <div class="home-card" data-go="tab-base">
+        <span class="hc-ic"><img src="assets/icons/db.png" alt="База команд"></span>
+        <h3>Данные и вероятности команд</h3>
+        <p>Карточка каждой команды: расстановка, тактика, xG, состав; сводная таблица и матрица вероятностей побед.</p>
+        <button class="btn" type="button">Открыть базу команд</button>
+      </div>
+      <div class="home-card" data-go="tab-sim">
+        <span class="hc-ic"><img src="assets/icons/sim.png" alt="Симуляция"></span>
+        <h3>Симуляция сезона</h3>
+        <p>Проиграйте весь сезон матч за матчем: таблица, бомбардиры, переходы между лигами.</p>
+        <button class="btn" type="button">Открыть симуляцию</button>
+      </div>
+      <div class="home-card" data-go="tab-round">
+        <span class="hc-ic"><img src="assets/icons/round.png" alt="Туры"></span>
+        <h3>Туры сезона</h3>
+        <p>Реальные матчи с онлайн-результатами: прогноз к каждому матчу, ожидаемый счёт против фактического.</p>
+        <button class="btn" type="button">Открыть туры</button>
+      </div>
+      <div class="home-card" data-go="tab-val">
+        <span class="hc-ic"><img src="assets/icons/val.png" alt="Настройки"></span>
+        <h3>Настройки</h3>
+        <p>Параметры модели, калибровка, личные прогнозы и история матчей.</p>
+        <button class="btn" type="button">Открыть настройки</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-calc">
     <div class="card">
       <h2 class="accent">Калькулятор исхода матча</h2>
+      <p class="tab-hint">Выберите две команды и нажмите «Рассчитать» — получите вероятности исхода, ожидаемый счёт и кнопку «Сохранить прогноз».</p>
       <div class="grid">
         <div><label>Домашняя команда</label><select id="calcHome"></select></div>
         <div><label>Гостевая команда</label><select id="calcAway"></select></div>
@@ -115,6 +157,7 @@
   <section class="tab" id="tab-base">
     <div class="card">
       <h2 class="accent">Карточка команды</h2>
+      <p class="tab-hint">Выберите команду: отредактируйте данные и состав или посмотрите сводную таблицу, вероятности побед и матрицу всех пар.</p>
       <label>Команда</label>
       <select id="teamSel"></select>
       <div class="grid" style="margin-top:10px">
@@ -175,6 +218,7 @@
 
     <div class="card league-card">
       <h2 class="accent">Симуляция тура вживую</h2>
+      <p class="tab-hint">Нажмите «Пуск» — матчи тура разыгрываются по модели; таблица, бомбардиры и переходы между лигами обновляются сами.</p>
       <p class="note">1 секунда = 1 игровая минута. Все матчи тура идут параллельно, λ каждой пары берётся из модели. РПЛ — 8 матчей в туре, ФНЛ — 9.</p>
       <div class="sim-controls">
       <button class="btn" id="simPlay" style="margin:0"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.6 3.2v9.6L12.8 8z" fill="currentColor"/></svg>Пуск</button>
@@ -215,6 +259,7 @@
 <section class="tab" id="tab-round">
   <div class="card">
     <h2 class="accent">Туры</h2>
+    <p class="tab-hint">Реальные матчи сезона с онлайн-результатами: выберите тур, нажмите на карточку матча, чтобы открыть прогноз и справку по нему.</p>
     <div class="round-bar">
       <div class="round-league" id="roundLeague">
         <button type="button" data-league="rpl" class="active"><img src="assets/league-rpl.png" alt=""><span>РПЛ</span></button>
@@ -234,6 +279,7 @@
 <section class="tab" id="tab-val">
   <div class="card">
     <h2 class="accent">Валидация модели по истории матчей</h2>
+    <p class="tab-hint">Настройки модели: калибровка λ, переключатели динамики и силы состава, личные прогнозы и история. Результаты можно сохранять.</p>
     <p class="note">Добавляйте результаты реальных матчей — модель проверит точность своих прогнозов (home/away) и пересчитает калибровку параметров по своим же ошибкам.</p>
     <div class="grid">
       <div><label>Домашняя команда</label><select id="vHome"></select></div>
@@ -315,6 +361,7 @@
   <section class="tab" id="tab-admin">
     <div class="card">
       <h2 class="accent">Админка общей базы</h2>
+      <p class="tab-hint">Управление общей базой матчей и онлайн-синхронизацией. Доступно после входа администратором.</p>
       <div id="adminStatus"></div>
     </div>
     <div class="card" id="adminLoginCard">
@@ -325,7 +372,7 @@
     </div>
     <div class="card" id="adminSyncCard">
       <h3>Синхронизация матчей</h3>
-      <p class="note">Матчи РПЛ и Первой лиги подтягиваются с API-Football по расписанию: live раз в 10 минут, календарь трижды в сутки.</p>
+      <p class="note">Матчи РПЛ и Первой лиги подтягиваются с Championat по расписанию: live каждые 5 минут, полный календарь сезона дважды в сутки.</p>
       <div id="adminSync"></div>
       <button class="btn alt" id="adminSyncRefresh" type="button">Обновить данные</button>
     </div>
@@ -362,7 +409,7 @@
 <script src="history.js?v=25"></script>
 <script src="players.js?v=25"></script>
 <script src="config.js?v=25"></script>
-<script src="db-remote.js?v=25"></script>
-<script src="app.js?v=26"></script>
+<script src="db-remote.js?v=26"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>

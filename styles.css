@@ -318,9 +318,9 @@ td,th{font-variant-numeric:tabular-nums}
 .drawer-menu button:hover{background:var(--hover)}
 .drawer-menu button.active{background:rgba(215,20,26,.14);color:var(--title);
   box-shadow:inset 3px 0 0 var(--red)}
-.drawer-menu .ic{width:28px;height:28px;flex:0 0 28px;border-radius:8px;display:flex;
-  align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#fff;
-  box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.drawer-menu .ic{width:28px;height:28px;flex:0 0 28px;border-radius:6px;overflow:hidden;display:flex;
+  align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#fff}
+.drawer-menu .ic img{width:100%;height:100%;object-fit:contain;display:block;border-radius:inherit}
 .drawer-account{padding:14px 16px;border-top:1px solid var(--line);font-size:13px}
 .drawer-account .acc-email{font-weight:700;color:var(--title);word-break:break-all}
 .drawer-account .acc-role{font-size:11px;text-transform:uppercase;letter-spacing:.4px;
@@ -556,6 +556,30 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
 @media (prefers-reduced-motion: reduce){
   .rm-card{transition:none}
   .rm-card:hover{transform:none}
+}
+
+/* ---------- стартовый экран «Обзор» ---------- */
+.tab-hint{font-size:13px;color:var(--muted);margin:-4px 0 14px;line-height:1.45}
+.home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.home-card{background:var(--surface2);border:1px solid var(--line);border-radius:14px;
+  padding:18px 18px 16px;display:flex;flex-direction:column;gap:10px;cursor:pointer;
+  transition:border-color .15s,transform .15s,box-shadow .15s}
+.home-card:hover{border-color:rgba(42,125,224,.55);transform:translateY(-2px);
+  box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.home-card:focus-visible{outline:none;border-color:rgba(42,125,224,.7);
+  box-shadow:0 0 0 3px rgba(42,125,224,.28)}
+.hc-ic{width:44px;height:44px;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font-size:22px;font-weight:800;color:var(--title)}
+.hc-ic img{width:100%;height:100%;object-fit:contain;display:block;border-radius:inherit}
+.home-card h3{margin:0;font-size:17px;color:var(--h3)}
+.home-card p{margin:0;font-size:13px;color:var(--muted);line-height:1.45;flex:1}
+.home-card .btn{margin:2px 0 0}
+@media(max-width:560px){
+  .home-grid{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion: reduce){
+  .home-card{transition:none}
+  .home-card:hover{transform:none}
 }
 @media(max-width:560px){
   .round-bar{flex-direction:column;align-items:stretch}

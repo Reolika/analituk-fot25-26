@@ -98,6 +98,12 @@ menuButtons.forEach(b => {
   b.onclick = () => { activateTab(b.dataset.tab); closeDrawer(); };
 });
 
+document.querySelectorAll('#tab-home .home-card').forEach(card => {
+  card.addEventListener('click', e => {
+    if(e.target.closest('.home-card')) activateTab(card.dataset.go);
+  });
+});
+
 /* ================== АККАУНТ: ВХОД / РЕГИСТРАЦИЯ ================== */
 let AUTH_IS_ADMIN = false;
 
@@ -1362,7 +1368,7 @@ async function renderAdminSync(){
     const fmt = v => v ? new Date(v).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
 
     const tiles = `<div class="tiles">
-      <div class="tile"><div class="t-label">Квота сегодня</div><div class="t-value">${st ? st.requests_used + ' / ' + st.quota_limit : '—'}</div></div>
+      <div class="tile"><div class="t-label">Источник</div><div class="t-value" style="font-size:15px">Championat</div></div>
       <div class="tile"><div class="t-label">Идут сейчас</div><div class="t-value">${live}</div></div>
       <div class="tile"><div class="t-label">Завершены</div><div class="t-value">${done}</div></div>
       <div class="tile"><div class="t-label">В расписании</div><div class="t-value">${soon}</div></div>
