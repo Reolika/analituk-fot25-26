@@ -1,22 +1,15 @@
 // Supabase Edge Function: sync-matches
-// API-Football, тариф Free: сезоны закрыты, доступны только /fixtures?date=...
-// (окно «вчера-сегодня-завтра») и /fixtures?live=all.
+// Источник — Championat (без ключей и лимитов).
 //
 // Режимы:
-//   ?mode=live — идущие матчи, 1 запрос (live=all)
-//   ?mode=day  — календарь на сегодня и завтра, 2 запроса
+//   ?mode=full — календарь сезона обеих лиг (2 HTML-запроса), раз в сутки
+//   ?mode=live — live-лента на сегодня (1 JSON-запрос), каждые 5 минут
 //
-// Секреты: API_FOOTBALL_KEY, RPL_LEAGUE_ID (по умолчанию 235), FNL_LEAGUE_ID (236).
+// Пишет в public.fixtures (provider='championat'), финальные счёта — в public.matches.
 
-const API_BASE = 'https://v3.football.api-sports.io';
-const QUOTA_RESERVE = 5;
+import { TOURNAMENTS, SEASON, calendarUrl, liveUrl, parseCalendar, parseLive } from './championat.mjs';
 
-type Mode = 'live' | 'day';
-
-const LEAGUES: Record<number, string> = {
-  [Number(Deno.env.get('RPL_LEAGUE_ID') || 235)]: 'rpl',
-  [Number(Deno.env.get('FNL_LEAGUE_ID') || 236)]: 'fnl'
-};
+type Mode = 'full' | 'live';
 
 function supabaseEnv() {
   const url = Deno.env.get('SUPABASE_URL');
@@ -41,166 +34,100 @@ async function rest(path: string, init: RequestInit = {}) {
   return res;
 }
 
-async function apiFootball(path: string) {
-  const key = Deno.env.get('API_FOOTBALL_KEY');
-  if (!key) throw new Error('Не задан API_FOOTBALL_KEY');
-  const res = await fetch(API_BASE + path, { headers: { 'x-apisports-key': key } });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`API-Football ${res.status}: ${data?.message || 'ошибка'}`);
-  const errors = data?.errors;
-  const hasErrors = Array.isArray(errors) ? errors.length > 0
-    : !!(errors && typeof errors === 'object' && Object.keys(errors).length);
-  if (hasErrors) throw new Error('API-Football: ' + JSON.stringify(errors).slice(0, 300));
-  return data;
-}
-
-async function readQuota() {
-  const res = await rest('sync_state?id=eq.1&select=day,requests_used,quota_limit');
-  const rows = await res.json();
-  if (!Array.isArray(rows) || !rows.length) return { day: '', requests_used: 0, quota_limit: 100 };
-  return rows[0];
-}
-
-async function bumpQuota(used: number, limit: number, today: string, day: string, spent: number) {
-  const next = day === today ? used : 0;
-  await rest('sync_state?id=eq.1', {
-    method: 'PATCH',
-    headers: { Prefer: 'return=minimal' },
-    body: JSON.stringify({
-      day: today,
-      requests_used: next + spent,
-      quota_limit: limit,
-      last_run: new Date().toISOString(),
-      last_error: null
-    })
-  });
-}
-
-type TeamMap = { byId: Map<number, string>; byName: Map<string, string> };
-
-async function loadTeams(): Promise<TeamMap> {
-  const res = await rest('team_aliases?select=alias,team_name,provider_team_id');
-  const rows = await res.json();
-  const byId = new Map<number, string>();
-  const byName = new Map<string, string>();
-  if (Array.isArray(rows)) {
-    for (const r of rows) {
-      if (!r?.team_name) continue;
-      if (r.provider_team_id) byId.set(Number(r.provider_team_id), r.team_name);
-      if (r.alias) byName.set(String(r.alias).toLowerCase(), r.team_name);
+async function getHtml(url: string) {
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+      'Accept-Language': 'ru-RU,ru;q=0.9',
+      'Accept': 'text/html,application/xhtml+xml'
     }
-  }
-  return { byId, byName };
+  });
+  if (!res.ok) throw new Error(`Championat ${res.status}: ${url}`);
+  return res.text();
 }
 
-function resolveTeam(team: any, teams: TeamMap): string | null {
-  if (!team) return null;
-  const id = Number(team.id);
-  if (Number.isFinite(id) && teams.byId.has(id)) return teams.byId.get(id) || null;
-  const name = String(team.name || '').toLowerCase();
-  if (name && teams.byName.has(name)) return teams.byName.get(name) || null;
-  return null;
+async function getJson(url: string) {
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+      'Accept': 'application/json'
+    }
+  });
+  if (!res.ok) throw new Error(`Championat ${res.status}: ${url}`);
+  return res.json();
 }
 
-function parseRound(raw: string | null | undefined): number | null {
-  if (!raw) return null;
-  const m = String(raw).match(/(\d+)\s*$/);
-  return m ? Number(m[1]) : null;
-}
-
-function mapStatus(short: string | null | undefined) {
-  switch (String(short || '').toUpperCase()) {
-    case '1H': case '2H': case 'HT': case 'ET': case 'BT': case 'P': case 'LIVE': case 'INT':
-      return 'live';
-    case 'FT': case 'AET': case 'PEN':
-      return 'finished';
-    case 'PST':
-      return 'postponed';
-    case 'CANC': case 'ABD': case 'AWD': case 'WO':
-      return 'cancelled';
-    default:
-      return 'scheduled';
-  }
-}
-
-function normalize(item: any, teams: TeamMap) {
-  const leagueId = Number(item?.league?.id);
-  const leagueCode = LEAGUES[leagueId];
-  if (!leagueCode) return null;
-
-  const home = resolveTeam(item?.teams?.home, teams);
-  const away = resolveTeam(item?.teams?.away, teams);
-  const status = mapStatus(item?.fixture?.status?.short);
-  const elapsed = Number(item?.fixture?.status?.elapsed);
-
-  return {
-    provider: 'api-football',
-    external_id: String(item?.fixture?.id ?? ''),
-    league_code: leagueCode,
-    season: Number(item?.league?.season) || new Date().getFullYear(),
-    round: parseRound(item?.league?.round),
-    kickoff_at: item?.fixture?.date || null,
-    status,
-    minute: status === 'live' && Number.isFinite(elapsed) ? elapsed : null,
-    home,
-    away,
-    gh: item?.goals?.home ?? null,
-    ga: item?.goals?.away ?? null,
-    updated_at: new Date().toISOString()
-  };
-}
-
-async function collect(mode: Mode, teams: TeamMap) {
-  const raw: any[] = [];
+async function collect(mode: Mode) {
+  const rows: any[] = [];
+  const unmatched: string[] = [];
   let requests = 0;
 
   if (mode === 'live') {
-    const data = await apiFootball('/fixtures?live=all');
+    const data = await getJson(liveUrl());
     requests += 1;
-    raw.push(...(data?.response || []));
+    const parsed = parseLive(data);
+    rows.push(...parsed.rows);
+    unmatched.push(...parsed.unmatched);
   } else {
-    const now = new Date();
-    const dates = [now, new Date(now.getTime() + 86400000)]
-      .map(d => d.toISOString().slice(0, 10));
-    for (const date of dates) {
-      const data = await apiFootball(`/fixtures?date=${date}`);
+    for (const tournament of TOURNAMENTS) {
+      const html = await getHtml(calendarUrl(tournament));
       requests += 1;
-      raw.push(...(data?.response || []));
+      const parsed = parseCalendar(html, tournament, { season: SEASON });
+      rows.push(...parsed.rows);
+      unmatched.push(...parsed.unmatched);
     }
   }
 
   const seen = new Map<string, any>();
-  let unmatched = 0;
-
-  for (const item of raw) {
-    const row = normalize(item, teams);
-    if (!row) continue;
+  for (const row of rows) {
     if (!row.home || !row.away || !row.external_id) {
-      unmatched += 1;
+      unmatched.push(row.external_id || 'no-id');
       continue;
     }
     seen.set(row.external_id, row);
   }
 
-  return { rows: [...seen.values()], requests, unmatched };
+  return { rows: [...seen.values()], requests, unmatched: unmatched.length };
 }
 
-async function upsertFixtures(rows: any[]) {
+// upsert фикстур: в режиме live поля лиги/тура не затираем
+async function upsertFixtures(rows: any[], mode: Mode) {
   if (!rows.length) return;
+  const payload = mode === 'live'
+    ? rows.map(r => ({
+        provider: r.provider,
+        external_id: r.external_id,
+        league_code: r.league_code,
+        kickoff_at: r.kickoff_at,
+        status: r.status,
+        home: r.home,
+        away: r.away,
+        gh: r.gh,
+        ga: r.ga,
+        updated_at: r.updated_at
+      }))
+    : rows;
+
   await rest('fixtures?on_conflict=provider,external_id', {
     method: 'POST',
     headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify(rows)
+    body: JSON.stringify(payload)
   });
 }
 
 async function upsertFinished(rows: any[]) {
-  const finished = rows.filter(r => r.status === 'finished' && r.round &&
+  const finished = rows.filter(r => r.status === 'finished' &&
     Number.isInteger(r.gh) && Number.isInteger(r.ga));
-  if (!finished.length) return 0;
-  const payload = finished.map(r => ({
-    home: r.home, away: r.away, round: r.round, gh: r.gh, ga: r.ga
-  }));
+  const withRound = new Map<string, any>();
+  for (const r of finished) {
+    const round = Number.isInteger(r.round) ? r.round : await roundByFixture(r);
+    if (!round) continue;
+    withRound.set(`${r.home}|${r.away}|${round}`, {
+      home: r.home, away: r.away, round, gh: r.gh, ga: r.ga
+    });
+  }
+  const payload = [...withRound.values()];
+  if (!payload.length) return 0;
   await rest('matches?on_conflict=home,away,round', {
     method: 'POST',
     headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -209,30 +136,37 @@ async function upsertFinished(rows: any[]) {
   return payload.length;
 }
 
+// live-лента не знает тура; берём его из уже сохранённой фикстуры
+async function roundByFixture(row: any) {
+  try {
+    const res = await rest(`fixtures?select=round&external_id=eq.${encodeURIComponent(row.external_id)}&limit=1`);
+    const data = await res.json();
+    const round = Array.isArray(data) && data[0] ? data[0].round : null;
+    return Number.isInteger(round) ? round : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function touchState(fields: Record<string, unknown>) {
+  await rest('sync_state?id=eq.1', {
+    method: 'PATCH',
+    headers: { Prefer: 'return=minimal' },
+    body: JSON.stringify(fields)
+  });
+}
+
 Deno.serve(async (req) => {
   const url = new URL(req.url);
-  const mode: Mode = url.searchParams.get('mode') === 'day' ? 'day' : 'live';
+  const mode: Mode = url.searchParams.get('mode') === 'live' ? 'live' : 'full';
   const started = new Date().toISOString();
 
   try {
-    const quota = await readQuota();
-    const today = new Date().toISOString().slice(0, 10);
-    const used = quota.day === today ? quota.requests_used : 0;
-    const limit = quota.quota_limit || 100;
+    const { rows, requests, unmatched } = await collect(mode);
 
-    if (used >= limit - QUOTA_RESERVE) {
-      return Response.json({
-        ok: false, reason: 'quota', used, limit,
-        message: 'Дневной лимит почти исчерпан, синк пропущен'
-      }, { status: 429 });
-    }
-
-    const teams = await loadTeams();
-    const { rows, requests, unmatched } = await collect(mode, teams);
-
-    await upsertFixtures(rows);
+    await upsertFixtures(rows, mode);
     const finishedAdded = await upsertFinished(rows);
-    await bumpQuota(used, limit, today, quota.day, requests);
+    await touchState({ last_run: new Date().toISOString(), last_error: null });
 
     await rest('sync_log', {
       method: 'POST',
@@ -252,22 +186,16 @@ Deno.serve(async (req) => {
     });
 
     return Response.json({
-      ok: true, mode,
+      ok: true, mode, source: 'championat',
       fixtures: rows.length,
       finishedAdded,
       unmatched,
-      requests,
-      quotaUsed: used + requests,
-      quotaLimit: limit
+      requests
     });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     try {
-      await rest('sync_state?id=eq.1', {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ last_error: message })
-      });
+      await touchState({ last_error: message });
       await rest('sync_log', {
         method: 'POST',
         headers: { Prefer: 'return=minimal' },

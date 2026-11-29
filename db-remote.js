@@ -154,7 +154,7 @@ async function remoteLoadFixtures(){
   if(!remoteConfigured()) return [];
   const res = await fetch(
     REMOTE.url + '/rest/v1/fixtures?select=external_id,league_code,season,round,kickoff_at,status,minute,home,away,gh,ga,updated_at' +
-      '&order=kickoff_at.asc&limit=500',
+      '&order=kickoff_at.asc&limit=2000',
     { headers: remoteHeaders(false) }
   );
   if(!res.ok) return null;
