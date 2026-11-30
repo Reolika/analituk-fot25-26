@@ -1694,7 +1694,7 @@ function renderRound(){
       const time = f.kickoff_at ? new Date(f.kickoff_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
       badge = `<span class="rm-res soon">${esc(time)}</span>`;
     }
-    const score = (done || live) ? `${f.gh}:${f.ga}` : '—';
+    const score = ((done || live) && Number.isFinite(+f.gh) && Number.isFinite(+f.ga)) ? `${f.gh}:${f.ga}` : '—';
     cards.push(roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum));
   });
 
