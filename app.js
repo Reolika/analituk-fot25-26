@@ -32,21 +32,29 @@ function setLeagueParam(key, value){
   }
 }
 function loadDB(){
+  // Порядок команд и деление на лиги берём из data.js: сохранённая копия могла
+  // остаться от старой версии базы, и тогда команды вставали не на свои места.
+  const canon = JSON.parse(JSON.stringify(DEFAULT_TEAMS));
+  const defaults = {homeBoost:1.10, awayPenalty:0.95, dixonColes:-0.08};
   try{
     const d = JSON.parse(localStorage.getItem(KEY));
-    if(d && Array.isArray(d.teams) && d.teams.length === 34 && d.teams.every(validTeam)){
-      // дозаполнение отсутствующих полей из дефолта
-      d.teams.forEach((t,i)=>{ if(t && typeof t === 'object'){
-        const def = DEFAULT_TEAMS[i] || {};
-        for(const k in def) if(!(k in t)) t[k] = def[k];
-      }});
-      return ensureLeague(d);
+    if(d && Array.isArray(d.teams) && d.teams.length){
+      const saved = new Map();
+      d.teams.forEach(t => { if(validTeam(t)) saved.set(t.name, t); });
+      canon.forEach(t => {
+        const s = saved.get(t.name);
+        if(!s) return;
+        for(const k in t){ if(k !== 'name' && k !== 'div' && (k in s)) t[k] = s[k]; }
+      });
+      return ensureLeague({
+        teams: canon,
+        settings: Object.assign({}, defaults, d.settings || {}),
+        probs: d.probs || null,
+        league: d.league
+      });
     }
-    // невалидные/устаревшие данные — сбрасываем, но предупреждаем
-    if(d){ window.__dbWasReset = true; console.warn('Аналитика РПЛ: сохранённая база некорректна (ожидалось 34 команды) — сброс к исходным.'); }
   }catch(e){ window.__dbWasReset = true; console.warn('Аналитика РПЛ: не удалось прочитать базу — сброс к исходным.', e); }
-  return ensureLeague({teams: JSON.parse(JSON.stringify(DEFAULT_TEAMS)),
-        settings:{homeBoost:1.10, awayPenalty:0.95, dixonColes:-0.08}, probs:null});
+  return ensureLeague({teams: canon, settings: defaults, probs:null});
 }
 let DB = loadDB();
 function saveDB(){ localStorage.setItem(KEY, JSON.stringify(DB)); }
@@ -1586,6 +1594,44 @@ function likelyScore(lh, la){
   return best;
 }
 
+function currentRound(divCode, rounds){
+  const fx = (typeof FIXTURES !== 'undefined' && FIXTURES ? FIXTURES : [])
+    .filter(f => f && f.league_code === divCode && Number.isFinite(+f.round) && f.kickoff_at);
+  const now = Date.now();
+  let started = null, startedT = -Infinity;
+  let ahead = null, aheadT = Infinity;
+  fx.forEach(f => {
+    const t = new Date(f.kickoff_at).getTime();
+    if(!Number.isFinite(t)) return;
+    if(t <= now && t > startedT){ startedT = t; started = +f.round; }
+    if(t > now && t < aheadT){ aheadT = t; ahead = +f.round; }
+  });
+  if(started !== null) return started;
+  if(ahead !== null) return ahead;
+  return rounds.length ? rounds[rounds.length - 1] : null;
+}
+
+function roundCard(hi, ai, home, away, score, probs, exp, badge, exactHit, rnd){
+  const H = DB.teams[hi], A = DB.teams[ai];
+  return `<div class="rm-card" role="button" tabindex="0" data-home="${hi}" data-away="${ai}" data-round="${rnd}" title="Открыть в калькуляторе">
+      <div class="rm-top">
+        <span class="rm-side">${crestImg(H,18)}<b>${esc(home)}</b></span>
+        <span class="rm-score">${score}</span>
+        <span class="rm-side away"><b>${esc(away)}</b>${crestImg(A,18)}</span>
+      </div>
+      <div class="rm-mid">
+        <div class="rm-bar">
+          <span style="width:${(probs[0]*100).toFixed(1)}%;background:${esc(H.color||'#d7141a')}"></span>
+          <span style="width:${(probs[1]*100).toFixed(1)}%;background:#9aa5b4"></span>
+          <span style="width:${(probs[2]*100).toFixed(1)}%;background:${esc(A.color||'#0b1f3a')}"></span>
+        </div>
+        <span class="rm-exp${exactHit ? ' exact' : ''}" title="Модель: ${(exp.p*100).toFixed(0)}% на этот счёт">ожид. ${exp.gh}:${exp.ga}</span>
+        <span class="rm-probs">${(probs[0]*100).toFixed(0)} · ${(probs[1]*100).toFixed(0)} · ${(probs[2]*100).toFixed(0)}</span>
+        ${badge}
+      </div>
+    </div>`;
+}
+
 function renderRound(){
   const listEl = $('#roundList'); if(!listEl) return;
   const rounds = roundSet(roundDiv);
@@ -1602,62 +1648,59 @@ function renderRound(){
     if($('#roundNext')) $('#roundNext').disabled = true;
     return;
   }
-  if(roundNum === null || !rounds.includes(roundNum) ||
-     (!roundTouched && typeof FIXTURES !== 'undefined' && FIXTURES && FIXTURES.length)){
-    const fxRounds = (typeof FIXTURES !== 'undefined' && FIXTURES ? FIXTURES : [])
-      .filter(f => f && f.league_code === roundDiv && rounds.includes(+f.round))
-      .map(f => +f.round);
-    roundNum = fxRounds.length ? Math.max(...fxRounds) : rounds[rounds.length - 1];
+  if(roundNum === null || !rounds.includes(roundNum) || !roundTouched){
+    roundNum = currentRound(roundDiv, rounds);
   }
   if(sel) sel.value = String(roundNum);
 
   const idx = new Set(idxOf(roundDiv));
-  const matches = HISTORY.filter(m => {
-    const hi = roundTeamIdx(m.home), ai = roundTeamIdx(m.away);
-    return hi >= 0 && ai >= 0 && idx.has(hi) && idx.has(ai) && +m.round === roundNum;
-  });
+  const inDiv = name => { const i = roundTeamIdx(name); return i >= 0 && idx.has(i); };
+  const pairKey = (a, b) => `${String(a).toLowerCase()}|${String(b).toLowerCase()}`;
 
-  const fxKey = (a, b) => `${String(a).toLowerCase()}|${String(b).toLowerCase()}`;
-  const knownKeys = new Set(matches.map(m => fxKey(m.home, m.away)));
-  const extra = (FIXTURES || []).filter(f =>
-    f.league_code === roundDiv && +f.round === roundNum && f.status !== 'finished' &&
-    !knownKeys.has(fxKey(f.home, f.away)) &&
-    roundTeamIdx(f.home) >= 0 && roundTeamIdx(f.away) >= 0);
+  // Расписание — основной источник тура: сыгранный матч не пропадёт из-за устаревшей истории
+  const fx = (typeof FIXTURES !== 'undefined' && FIXTURES ? FIXTURES : [])
+    .filter(f => f && f.league_code === roundDiv && +f.round === roundNum && inDiv(f.home) && inDiv(f.away))
+    .sort((a, b) => String(a.kickoff_at || '').localeCompare(String(b.kickoff_at || '')));
 
-  const extraCards = extra.map(f => {
+  const fxKeys = new Set(fx.map(f => pairKey(f.home, f.away)));
+  // Матчи вне расписания (старые сезоны, ручной ввод) добавляем в конец
+  const legacy = HISTORY.filter(m => +m.round === roundNum && inDiv(m.home) && inDiv(m.away) && !fxKeys.has(pairKey(m.home, m.away)));
+
+  let hits = 0, exact = 0, played = 0;
+  const cards = [];
+
+  fx.forEach(f => {
     const hi = roundTeamIdx(f.home), ai = roundTeamIdx(f.away);
-    const H = DB.teams[hi], A = DB.teams[ai];
+    if(hi < 0 || ai < 0) return;
+    const done = f.status === 'finished' && Number.isFinite(+f.gh) && Number.isFinite(+f.ga);
     const live = f.status === 'live';
-    const time = f.kickoff_at
-      ? new Date(f.kickoff_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-      : '';
-    const score = (live && f.gh !== null && f.gh !== undefined) ? `${f.gh}:${f.ga}` : '—';
     const {lh, la} = lambdas(hi, ai);
     const p = matchProbs(lh, la);
+    const probs = [p.pw, p.pd, p.pl];
     const exp = likelyScore(lh, la);
-    return `<div class="rm-card" role="button" tabindex="0" data-home="${hi}" data-away="${ai}" data-round="${roundNum}" title="Открыть в калькуляторе">
-      <div class="rm-top">
-        <span class="rm-side">${crestImg(H,18)}<b>${esc(f.home)}</b></span>
-        <span class="rm-score">${score}</span>
-        <span class="rm-side away"><b>${esc(f.away)}</b>${crestImg(A,18)}</span>
-      </div>
-      <div class="rm-mid">
-        <div class="rm-bar">
-          <span style="width:${(p.pw*100).toFixed(1)}%;background:${esc(H.color||'#d7141a')}"></span>
-          <span style="width:${(p.pd*100).toFixed(1)}%;background:#9aa5b4"></span>
-          <span style="width:${(p.pl*100).toFixed(1)}%;background:${esc(A.color||'#0b1f3a')}"></span>
-        </div>
-        <span class="rm-exp">ожид. ${exp.gh}:${exp.ga}</span>
-        <span class="rm-probs">${(p.pw*100).toFixed(0)} · ${(p.pd*100).toFixed(0)} · ${(p.pl*100).toFixed(0)}</span>
-        <span class="rm-res ${live ? 'live' : 'soon'}">${live ? 'идёт' : time}</span>
-      </div>
-    </div>`;
-  }).join('');
+    let badge = '';
+    let exactHit = false;
+    if(done){
+      const fact = +f.gh > +f.ga ? 0 : (+f.gh < +f.ga ? 2 : 1);
+      const hit = probs.indexOf(Math.max(...probs)) === fact;
+      if(hit) hits++;
+      exactHit = exp.gh === +f.gh && exp.ga === +f.ga;
+      if(exactHit) exact++;
+      played++;
+      badge = `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`;
+    } else if(live){
+      badge = '<span class="rm-res live">идёт</span>';
+    } else {
+      const time = f.kickoff_at ? new Date(f.kickoff_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+      badge = `<span class="rm-res soon">${esc(time)}</span>`;
+    }
+    const score = (done || live) ? `${f.gh}:${f.ga}` : '—';
+    cards.push(roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum));
+  });
 
-  let hits = 0, exact = 0;
-  const cards = matches.map(m => {
+  legacy.forEach(m => {
     const hi = roundTeamIdx(m.home), ai = roundTeamIdx(m.away);
-    const H = DB.teams[hi], A = DB.teams[ai];
+    if(hi < 0 || ai < 0) return;
     const {lh, la} = lambdas(hi, ai);
     const p = matchProbs(lh, la);
     const probs = [p.pw, p.pd, p.pl];
@@ -1668,37 +1711,22 @@ function renderRound(){
     const exp = likelyScore(lh, la);
     const exactHit = exp.gh === m.gh && exp.ga === m.ga;
     if(exactHit) exact++;
-    const expPct = (exp.p * 100).toFixed(0);
-    return `<div class="rm-card" role="button" tabindex="0" data-home="${hi}" data-away="${ai}" data-round="${roundNum}" title="Открыть в калькуляторе">
-      <div class="rm-top">
-        <span class="rm-side">${crestImg(H,18)}<b>${esc(m.home)}</b></span>
-        <span class="rm-score">${m.gh}:${m.ga}</span>
-        <span class="rm-side away"><b>${esc(m.away)}</b>${crestImg(A,18)}</span>
-      </div>
-      <div class="rm-mid">
-        <div class="rm-bar">
-          <span style="width:${(probs[0]*100).toFixed(1)}%;background:${esc(H.color||'#d7141a')}"></span>
-          <span style="width:${(probs[1]*100).toFixed(1)}%;background:#9aa5b4"></span>
-          <span style="width:${(probs[2]*100).toFixed(1)}%;background:${esc(A.color||'#0b1f3a')}"></span>
-        </div>
-        <span class="rm-exp${exactHit ? ' exact' : ''}" title="Модель: ${expPct}% на этот счёт">ожид. ${exp.gh}:${exp.ga}</span>
-        <span class="rm-probs">${(probs[0]*100).toFixed(0)} · ${(probs[1]*100).toFixed(0)} · ${(probs[2]*100).toFixed(0)}</span>
-        <span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>
-      </div>
-    </div>`;
-  }).join('');
+    played++;
+    cards.push(roundCard(hi, ai, m.home, m.away, `${m.gh}:${m.ga}`, probs, exp,
+      `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`, exactHit, roundNum));
+  });
 
-  const acc = matches.length ? Math.round(hits / matches.length * 100) : 0;
+  const acc = played ? Math.round(hits / played * 100) : 0;
   const stamp = FIXTURES_AT
     ? `<span class="round-live">онлайн · задержка до 10 мин · обновлено ${FIXTURES_AT.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>`
     : '';
   if($('#roundSummary')) $('#roundSummary').innerHTML =
-    `<span>Тур <b>${roundNum}</b></span><span>Матчей <b>${matches.length}</b></span>` +
+    `<span>Тур <b>${roundNum}</b></span><span>Матчей <b>${cards.length}</b></span>` +
     `<span>Исход угадан <b>${hits}</b> (${acc}%)</span>` +
     `<span>Счёт точно <b>${exact}</b></span>` + stamp;
 
   listEl.className = 'rm-grid';
-  listEl.innerHTML = extraCards + cards;
+  listEl.innerHTML = cards.join('');
   listEl.querySelectorAll('.rm-card').forEach(el => {
     el.addEventListener('click', () => openMatchCard(el));
     el.addEventListener('keydown', e => {
@@ -1712,9 +1740,14 @@ function renderRound(){
 }
 
 function openMatchCard(el){
-  const hi = +el.dataset.home, ai = +el.dataset.away, rnd = +el.dataset.round;
-  const m = HISTORY.find(x => +x.round === rnd &&
-    roundTeamIdx(x.home) === hi && roundTeamIdx(x.away) === ai);
+    const hi = +el.dataset.home, ai = +el.dataset.away, rnd = +el.dataset.round;
+    const nameH = (DB.teams[hi] || {}).name, nameA = (DB.teams[ai] || {}).name;
+    const fromHistory = HISTORY.find(x => +x.round === rnd &&
+      roundTeamIdx(x.home) === hi && roundTeamIdx(x.away) === ai);
+    const fromFx = (typeof FIXTURES !== 'undefined' && FIXTURES ? FIXTURES : []).find(f =>
+      +f.round === rnd && f.home === nameH && f.away === nameA &&
+      f.status === 'finished' && Number.isFinite(+f.gh) && Number.isFinite(+f.ga));
+    const m = fromHistory || (fromFx ? { home: fromFx.home, away: fromFx.away, round: rnd, gh: +fromFx.gh, ga: +fromFx.ga } : null);
   activateTab('tab-calc');
   if($('#calcHome')) $('#calcHome').value = String(hi);
   if($('#calcAway')) $('#calcAway').value = String(ai);
