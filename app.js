@@ -1561,6 +1561,170 @@ let FIXTURES_AT = null;
 let FIXTURES_OFF = false;
 let roundTouched = false;
 
+let PLAYERS_ROWS = [];
+let PLAYER_STATS = [];
+let TEAM_LOGOS = new Map();
+
+async function loadTeamLogos(){
+  if(typeof remoteLoadLogos !== 'function') return;
+  let rows = null;
+  try{ rows = await remoteLoadLogos(); }catch(e){ return; }
+  if(!Array.isArray(rows) || !rows.length) return;
+  TEAM_LOGOS = new Map(rows.filter(r => r && r.team_name).map(r => [r.team_name, r.logo_url]));
+  renderClubs();
+}
+
+const CLUB_OV_KEY = 'rpl_clubs_overlay';
+function clubOverlay(){
+  try{ const o = JSON.parse(localStorage.getItem(CLUB_OV_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; }catch(e){ return {}; }
+}
+function saveClubOverlay(o){ try{ localStorage.setItem(CLUB_OV_KEY, JSON.stringify(o)); }catch(e){} }
+
+function playerAge(born){
+  if(!born) return null;
+  const d = new Date(born);
+  if(isNaN(d.getTime())) return null;
+  const now = new Date();
+  let a = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if(m < 0 || (m === 0 && now.getDate() < d.getDate())) a--;
+  return a;
+}
+
+function renderClubs(){
+  const box = $('#clubsGrid'); if(!box) return;
+  const ov = clubOverlay();
+  const byTeam = new Map();
+  (PLAYERS_ROWS || []).forEach(p => {
+    if(!p || !p.team) return;
+    if(!byTeam.has(p.team)) byTeam.set(p.team, []);
+    byTeam.get(p.team).push(p);
+  });
+  const st = new Map();
+  (PLAYER_STATS || []).forEach(s => { if(s && s.team && s.name) st.set(s.team + '|' + s.name, s); });
+  const order = ['Вр','Защ','ПЗ','Нап'];
+
+  box.innerHTML = DB.teams.map(t => {
+    const teamOv = (ov.teams && ov.teams[t.name]) || {};
+    const num = (key, base) => Number.isFinite(+teamOv[key]) ? +teamOv[key] : (+base || 0);
+    const roster = (byTeam.get(t.name) || []).slice().sort((a, b) => {
+      const pa = order.indexOf(a.pos), pb = order.indexOf(b.pos);
+      if(pa !== pb) return pa - pb;
+      return (a.num || 99) - (b.num || 99);
+    });
+
+    let goalsSum = 0;
+    const rows = roster.map(p => {
+      const s = st.get(t.name + '|' + p.name) || {};
+      const pov = (ov.players && ov.players[t.name + '|' + p.name]) || {};
+      const pick = (key, base) => Number.isFinite(+pov[key]) ? +pov[key] : (+base || 0);
+      const g = pick('goals', s.goals);
+      const a = pick('assists', s.assists);
+      const ap = pick('apps', s.apps);
+      goalsSum += g;
+      const age = playerAge(p.born);
+      const meta = (field) => `data-edit data-team="${esc(t.name)}" data-name="${esc(p.name)}" data-field="${field}"`;
+      return `<tr>
+        <td>${p.num == null ? '' : esc(p.num)}</td>
+        <td class="l">${esc(shortName(p.name))}</td>
+        <td>${esc(p.pos || '')}</td>
+        <td>${age == null ? '—' : age}</td>
+        <td ${meta('apps')}>${ap}</td>
+        <td ${meta('goals')}><b>${g}</b></td>
+        <td ${meta('assists')}>${a}</td>
+      </tr>`;
+    }).join('');
+
+    const logo = TEAM_LOGOS.get(t.name);
+    return `<article class="club-card collapsed" data-team="${esc(t.name)}" role="button" tabindex="0" aria-expanded="false">
+      <div class="club-head">
+        ${logo
+          ? `<img class="club-logo" src="${esc(logo)}" alt="${esc(t.name)}" loading="lazy">`
+          : `<span class="club-dot" style="background:${esc(t.color || '#888')}"></span>`}
+        <div>
+          <div class="club-name">${esc(t.name)}</div>
+          <div class="club-sub">
+            <span data-edit data-team="${esc(t.name)}" data-field="coach">${esc(t.coach || '—')}</span> ·
+            <span data-edit data-team="${esc(t.name)}" data-field="formation">${esc(t.formation || '—')}</span> ·
+            ${t.div === 'fnl' ? 'Первая лига' : 'РПЛ'}
+          </div>
+        </div>
+        <span class="club-chevron">состав</span>
+      </div>
+      <div class="club-agg">
+        <div><b data-edit data-team="${esc(t.name)}" data-field="xgf">${num('xgf', t.xgf).toFixed(2)}</b><span>xG за</span></div>
+        <div><b data-edit data-team="${esc(t.name)}" data-field="xga">${num('xga', t.xga).toFixed(2)}</b><span>xG против</span></div>
+        <div><b>${roster.length}</b><span>в заявке</span></div>
+        <div><b>${goalsSum}</b><span>голов</span></div>
+      </div>
+      <div class="club-roster-wrap">
+      <table class="club-roster">
+        <tr><th>№</th><th class="l">Игрок</th><th>Ам.</th><th>Возр.</th><th>И</th><th>Г</th><th>П</th></tr>
+        ${rows || '<tr><td colspan="7">Заявка не загружена</td></tr>'}
+      </table>
+      </div>
+    </article>`;
+  }).join('');
+
+  box.querySelectorAll('.club-card').forEach(card => {
+    const toggle = (ev) => {
+      if(ev && ev.target && ev.target.closest('input, [data-edit]')) return;
+      const collapsed = card.classList.toggle('collapsed');
+      card.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    };
+    card.addEventListener('click', toggle);
+    card.addEventListener('keydown', (ev) => {
+      if(ev.key === 'Enter' || ev.key === ' '){ ev.preventDefault(); toggle(ev); }
+    });
+  });
+  box.querySelectorAll('[data-edit]').forEach(el => {
+    el.addEventListener('dblclick', (ev) => { ev.stopPropagation(); startClubEdit(el); });
+  });
+}
+
+function startClubEdit(el){
+  if(el.querySelector('input')) return;
+  const old = el.textContent.trim();
+  const field = el.dataset.field;
+  const numeric = ['xgf','xga','apps','goals','assists'].includes(field);
+  const value = numeric ? old.replace(',', '.') : old;
+  el.innerHTML = `<input class="club-cell-input" type="${numeric ? 'number' : 'text'}" step="${field === 'xgf' || field === 'xga' ? '0.01' : '1'}" value="${esc(value)}">`;
+  const inp = el.querySelector('input');
+  inp.focus(); inp.select();
+
+  let done = false;
+  const commit = () => {
+    if(done) return;
+    done = true;
+    const raw = inp.value.trim();
+    const o = clubOverlay();
+    const val = numeric ? (+raw || 0) : raw;
+    if(el.dataset.name){
+      const key = el.dataset.team + '|' + el.dataset.name;
+      o.players = o.players || {};
+      o.players[key] = o.players[key] || {};
+      o.players[key][field] = val;
+    } else {
+      o.teams = o.teams || {};
+      o.teams[el.dataset.team] = o.teams[el.dataset.team] || {};
+      o.teams[el.dataset.team][field] = val;
+      if(numeric || field === 'coach' || field === 'formation'){
+        const t = DB.teams.find(x => x.name === el.dataset.team);
+        if(t) t[field] = val;
+        saveDB();
+      }
+    }
+    saveClubOverlay(o);
+    renderClubs();
+  };
+
+  inp.addEventListener('keydown', e => {
+    if(e.key === 'Enter'){ e.preventDefault(); commit(); }
+    if(e.key === 'Escape'){ done = true; renderClubs(); }
+  });
+  inp.addEventListener('blur', commit);
+}
+
 async function renderScorers(){
   const box = $('#scorersTable'); if(!box) return;
   const sel = $('#scorersLeague');
@@ -1570,6 +1734,8 @@ async function renderScorers(){
   let rows = null;
   try{ rows = typeof remoteLoadScorers === 'function' ? await remoteLoadScorers() : null; }catch(e){ rows = null; }
   if(!Array.isArray(rows) || !rows.length){ box.innerHTML = '<p class="note">Данных пока нет.</p>'; return; }
+  PLAYER_STATS = rows;
+  renderClubs();
 
   const divOfTeam = name => { const t = DB.teams.find(x => x.name === name); return t ? t.div : null; };
   const list = rows.filter(r => divOfTeam(r.team) === league).slice(0, 10);
@@ -1589,6 +1755,8 @@ async function loadPlayersIntoDB(){
   let rows = null;
   try{ rows = await remoteLoadPlayers(); }catch(e){ return; }
   if(!Array.isArray(rows) || !rows.length) return;
+  PLAYERS_ROWS = rows;
+  renderClubs();
 
   const order = ['Вр', 'Защ', 'ПЗ', 'Нап'];
   const byTeam = new Map();
@@ -1889,6 +2057,7 @@ if($('#scorersLeague')) $('#scorersLeague').addEventListener('change', () => ren
 renderScorers();
 
 if(typeof remoteConfigured === 'function' && remoteConfigured()){
+  loadTeamLogos();
   loadPlayersIntoDB();
   loadFixtures().then(() => {
     if(document.querySelector('.tab.active')?.id === 'tab-round') renderRound();

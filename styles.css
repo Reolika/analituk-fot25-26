@@ -593,3 +593,30 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
   .rm-mid{flex-wrap:wrap;font-size:11.5px;gap:7px}
   .rm-bar{flex-basis:100%}
 }
+
+/* Карточки клубов */
+.clubs-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(330px,1fr))}
+.club-card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.club-head{display:flex;align-items:center;gap:10px}
+.club-dot{width:10px;height:34px;border-radius:6px;flex:0 0 auto}
+.club-name{font-weight:700;font-size:16px;line-height:1.15}
+.club-sub{font-size:12px;color:var(--muted)}
+.club-agg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.club-agg ,127,127,.12);border-radius:10px;padding:6px 8px;text-align:center}
+.club-agg b{display:block;font-size:15px}
+.club-agg span{font-size:11px;color:var(--muted)}
+.club-roster{width:100%;font-size:12.5px;border-collapse:collapse}
+.club-roster th{font-weight:600;color:var(--muted);text-align:center;padding:4px 3px}
+.club-roster td{padding:3px;text-align:center;border-top:1px solid var(--line)}
+.club-roster td.l{text-align:left}
+.club-roster tr:hover td{background:rgba(127,127,127,.07)}
+[data-edit]{border:1px dashed transparent;border-radius:6px;padding:1px 3px;cursor:pointer}
+[data-edit]:hover{border-color:var(--line)}
+.club-cell-input{width:46px;font:inherit;text-align:center;border:1px solid var(--accent);border-radius:6px;background:var(--surface);color:inherit}
+
+.n.club-logo{width:36px;height:36px;object-fit:contain;background:#fff;border-radius:9px;padding:3px;flex:0 0 auto}
+.n.club-card{cursor:pointer}
+.club-card .club-roster-wrap{display:block}
+.club-card.collapsed .club-roster-wrap{display:none}
+.club-card.collapsed{padding-bottom:14px}
+.club-chevron{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}

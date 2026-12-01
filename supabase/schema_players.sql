@@ -165,3 +165,10 @@ end $do$;
 select cron.schedule('sync-championat-squads', '40 6 * * *', $cron$ select public.championat_fetch_squads(); $cron$);
 
 select count(*) as players, count(distinct team) as teams from public.players;
+
+-- Логотипы клубов
+alter table public.team_aliases add column if not exists logo_url text;
+
+-- Чистка дублей: игрок остаётся в клубе, где у него есть номер
+create or replace function public.championat_dedupe_players() returns int language plpgsql security definer set search_path = public as $fn$ declare v_count int; begin with ranked as (select id, row_number() over (partition by source_id order by (num is not null) desc, updated_at desc, team) rn from public.players where source_id is not null) delete from public.players p using ranked r where p.id = r.id and r.rn ; get diagnostics v_count = row_count; return v_count; end $fn$;
+
