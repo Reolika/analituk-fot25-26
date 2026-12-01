@@ -163,11 +163,31 @@ async function remoteLoadFixtures(){
 }
 
   // Заявки клубов из таблицы players: имя, позиция, номер.
+  // Supabase отдаёт не больше 1000 строк за запрос, поэтому читаем страницами.
   async function remoteLoadPlayers(){
     if(!remoteConfigured()) return [];
+    const page = 500;
+    const all = [];
+    for(let offset = 0; offset < 4000; offset += page){
+      const res = await fetch(
+        REMOTE.url + '/rest/v1/players?select=team,short_name,name,pos,num,born,updated_at' +
+          '&order=team,num&limit=' + page + '&offset=' + offset,
+        { headers: remoteHeaders(false), cache: 'no-store' }
+      );
+      if(!res.ok) return all.length ? all : null;
+      const rows = await res.json().catch(() => []);
+      if(!Array.isArray(rows) || !rows.length) break;
+      all.push(...rows);
+      if(rows.length < page) break;
+    }
+    return all;
+  }
+
+  // Логотипы клубов: справочник team_aliases.
+  async function remoteLoadLogos(){
+    if(!remoteConfigured()) return [];
     const res = await fetch(
-      REMOTE.url + '/rest/v1/players?select=team,short_name,name,pos,num,updated_at' +
-        '&order=team,num&limit=3000',
+      REMOTE.url + '/rest/v1/team_aliases?select=team_name,logo_url&provider=eq.championat&logo_url=not.is.null',
       { headers: remoteHeaders(false), cache: 'no-store' }
     );
     if(!res.ok) return null;
