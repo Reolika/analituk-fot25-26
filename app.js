@@ -31,6 +31,16 @@ function setLeagueParam(key, value){
     ['rpl','fnl'].forEach(div => { if(DB.league[div]) DB.league[div][key] = value; });
   }
 }
+function applySquads(db){
+  // Реальные заявки из squads.js подставляются один раз на версию данных,
+  // чтобы ручные правки состава после этого не затирались при каждой загрузке.
+  if(typeof TEAM_LINEUPS === 'undefined' || typeof SQUADS_VERSION === 'undefined') return db;
+  if(db.squadsVersion === SQUADS_VERSION) return db;
+  db.teams.forEach(t => { if(TEAM_LINEUPS[t.name]) t.lineup = TEAM_LINEUPS[t.name]; });
+  db.squadsVersion = SQUADS_VERSION;
+  db.__squadsDirty = true;
+  return db;
+}
 function loadDB(){
   // Порядок команд и деление на лиги берём из data.js: сохранённая копия могла
   // остаться от старой версии базы, и тогда команды вставали не на свои места.
@@ -46,17 +56,22 @@ function loadDB(){
         if(!s) return;
         for(const k in t){ if(k !== 'name' && k !== 'div' && (k in s)) t[k] = s[k]; }
       });
-      return ensureLeague({
+      return applySquads(ensureLeague({
         teams: canon,
         settings: Object.assign({}, defaults, d.settings || {}),
         probs: d.probs || null,
-        league: d.league
-      });
+        league: d.league,
+        squadsVersion: d.squadsVersion
+      }));
     }
   }catch(e){ window.__dbWasReset = true; console.warn('Аналитика РПЛ: не удалось прочитать базу — сброс к исходным.', e); }
-  return ensureLeague({teams: canon, settings: defaults, probs:null});
+  return applySquads(ensureLeague({teams: canon, settings: defaults, probs:null}));
 }
 let DB = loadDB();
+if(DB.__squadsDirty){
+  delete DB.__squadsDirty;
+  try{ localStorage.setItem(KEY, JSON.stringify(DB)); }catch(e){ /* квота — не критично */ }
+}
 function saveDB(){ localStorage.setItem(KEY, JSON.stringify(DB)); }
 function showDbResetNotice(){
   if(!window.__dbWasReset) return;
@@ -1546,6 +1561,62 @@ let FIXTURES_AT = null;
 let FIXTURES_OFF = false;
 let roundTouched = false;
 
+async function renderScorers(){
+  const box = $('#scorersTable'); if(!box) return;
+  const sel = $('#scorersLeague');
+  const league = sel ? sel.value : 'rpl';
+  box.innerHTML = '<p class="note">Загрузка…</p>';
+
+  let rows = null;
+  try{ rows = typeof remoteLoadScorers === 'function' ? await remoteLoadScorers() : null; }catch(e){ rows = null; }
+  if(!Array.isArray(rows) || !rows.length){ box.innerHTML = '<p class="note">Данных пока нет.</p>'; return; }
+
+  const divOfTeam = name => { const t = DB.teams.find(x => x.name === name); return t ? t.div : null; };
+  const list = rows.filter(r => divOfTeam(r.team) === league).slice(0, 10);
+  if(!list.length){ box.innerHTML = '<p class="note">Данных пока нет.</p>'; return; }
+
+  box.innerHTML = '<table><tr><th>#</th><th class="l">Игрок</th><th class="l">Клуб</th><th>Матчи</th><th>Голы</th><th>Пасы</th></tr>' +
+    list.map((r, i) => `<tr><td>${i + 1}</td><td class="l">${esc(shortName(r.name))}</td><td class="l">${esc(r.team)}</td>` +
+      `<td>${r.apps || 0}</td><td><b>${r.goals || 0}</b></td><td>${r.assists || 0}</td></tr>`).join('') +
+    '</table>';
+}
+
+async function loadPlayersIntoDB(){
+  // Заявки из таблицы players перекрывают статический squads.js,
+  // когда в базе появляется более свежая версия.
+  if(typeof remoteLoadPlayers !== 'function') return;
+  if(typeof remoteConfigured === 'function' && !remoteConfigured()) return;
+  let rows = null;
+  try{ rows = await remoteLoadPlayers(); }catch(e){ return; }
+  if(!Array.isArray(rows) || !rows.length) return;
+
+  const order = ['Вр', 'Защ', 'ПЗ', 'Нап'];
+  const byTeam = new Map();
+  let version = '';
+  rows.forEach(p => {
+    if(!p || !p.team) return;
+    if(p.updated_at && p.updated_at > version) version = p.updated_at;
+    if(!byTeam.has(p.team)) byTeam.set(p.team, { 'Вр': [], 'Защ': [], 'ПЗ': [], 'Нап': [] });
+    const g = byTeam.get(p.team);
+    const pos = order.includes(p.pos) ? p.pos : 'ПЗ';
+    g[pos].push(p.short_name || p.name || '');
+  });
+  if(!version || DB.playersVersion === version) return;
+
+  let changed = false;
+  DB.teams.forEach(t => {
+    const g = byTeam.get(t.name);
+    if(!g) return;
+    const parts = order.filter(k => g[k].length).map(k => `${k}: ${g[k].join(', ')}`);
+    if(!parts.length) return;
+    const next = parts.join('\n');
+    if(t.lineup !== next){ t.lineup = next; changed = true; }
+  });
+  DB.playersVersion = version;
+  if(changed) saveDB();
+  if(changed && document.querySelector('.tab.active') && document.querySelector('.tab.active').id === 'tab-round') renderRound();
+}
+
 async function loadFixtures(){
   if(FIXTURES_OFF) return FIXTURES;
   if(typeof remoteLoadFixtures !== 'function') return FIXTURES;
@@ -1814,8 +1885,11 @@ if($('#roundSel')) $('#roundSel').addEventListener('change', e => { roundNum = +
 if($('#roundPrev')) $('#roundPrev').addEventListener('click', () => stepRound(-1));
 if($('#roundNext')) $('#roundNext').addEventListener('click', () => stepRound(1));
 if($('#toRounds')) $('#toRounds').addEventListener('click', () => activateTab('tab-round'));
+if($('#scorersLeague')) $('#scorersLeague').addEventListener('change', () => renderScorers());
+renderScorers();
 
 if(typeof remoteConfigured === 'function' && remoteConfigured()){
+  loadPlayersIntoDB();
   loadFixtures().then(() => {
     if(document.querySelector('.tab.active')?.id === 'tab-round') renderRound();
   });

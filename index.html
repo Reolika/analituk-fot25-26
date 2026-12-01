@@ -155,6 +155,16 @@
 
   <!-- ВКЛАДКА 2: БАЗА КОМАНД -->
   <section class="tab" id="tab-base">
+    <div class="card" id="scorersCard">
+      <h2 class="accent">Бомбардиры сезона</h2>
+      <p class="tab-hint">Голы и передачи по данным источника; обновляются вместе с заявками клубов.</p>
+      <label for="scorersLeague">Лига</label>
+      <select id="scorersLeague">
+        <option value="rpl">РПЛ</option>
+        <option value="fnl">Первая лига</option>
+      </select>
+      <div id="scorersTable" style="margin-top:10px"><p class="note">Загрузка…</p></div>
+    </div>
     <div class="card">
       <h2 class="accent">Карточка команды</h2>
       <p class="tab-hint">Выберите команду: отредактируйте данные и состав или посмотрите сводную таблицу, вероятности побед и матрицу всех пар.</p>
@@ -408,8 +418,9 @@
 <script src="model.js?v=25"></script>
 <script src="history.js?v=25"></script>
 <script src="players.js?v=25"></script>
+<script src="squads.js?v=3"></script>
 <script src="config.js?v=25"></script>
-<script src="db-remote.js?v=26"></script>
-<script src="app.js?v=30"></script>
+<script src="db-remote.js?v=30"></script>
+<script src="app.js?v=33"></script>
 </body>
 </html>
