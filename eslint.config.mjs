@@ -39,7 +39,8 @@ const projectGlobals = [
   'remoteReplaceMyHistory', 'remoteLoadMyPredictions', 'remoteReplaceMyPredictions',
   'remoteAuthFetch', 'remoteRefreshSession', 'refreshAdminRole', 'renderAccount',
   'remoteLoadFixtures', 'remoteLoadSyncInfo', 'remoteLoadLogos', 'remoteLoadPlayers',
-  'remoteLoadScorers', 'TEAM_LINEUPS', 'SQUADS_VERSION'
+  'remoteLoadScorers', 'TEAM_LINEUPS', 'SQUADS_VERSION',
+  'lambdaBreakdown', 'matchBreakdown', 'matchInsight'
 ];
 
 // Объявления проекта становятся глобалами, поэтому no-redeclare по ним отключён:

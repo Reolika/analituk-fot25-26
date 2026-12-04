@@ -663,3 +663,30 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
 .round-filters .round-now{margin-left:auto;border-color:rgba(42,125,224,.55);color:#2a7de0;font-weight:700}
 .round-filters .round-now:hover{border-color:#2a7de0;color:#2a7de0;background:rgba(42,125,224,.1)}
 .round-src{color:var(--src-local-fg);background:rgba(232,164,0,.12);box-shadow:inset 0 0 0 1px rgba(232,164,0,.35)}
+
+/* ===== разбор прогноза в калькуляторе ===== */
+.why-head{margin:8px 0 6px;font-size:14px;color:var(--h3);line-height:1.45}
+.why-factors{margin:0 0 10px;padding-left:18px;font-size:12.5px;color:var(--muted);line-height:1.5}
+.why-factors li{margin:2px 0}
+.why-table{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 10px}
+.why-table th,.why-table td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:center}
+.why-table th.l,.why-table td.l{text-align:left}
+.why-table th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em}
+.odds-row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.tile-odd{background:var(--surface2);border:1px solid var(--line);border-radius:9px;padding:6px 10px;font-size:12px;color:var(--muted)}
+.tile-odd b{color:var(--h3);font-size:14px;margin-right:4px}
+.why-table{table-layout:fixed}
+.why-table th:first-child,.why-table td:first-child{width:52%}
+.why-table th,.why-table td{word-break:break-word}
+
+/* ===== авто-разбор тура ===== */
+.round-panel{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 12px}
+.rp-block{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.rp-label{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px}
+.rp-main{font-size:14px;color:var(--h3);font-weight:600;line-height:1.35}
+.rp-main span{font-weight:400;color:var(--muted);font-size:12.5px;margin-left:6px}
+.rp-note{font-size:12px;color:var(--muted);line-height:1.45;margin-top:4px}
+.rp-fav{margin:0 0 12px}
+@media (max-width:700px){
+  .round-panel{grid-template-columns:1fr}
+}

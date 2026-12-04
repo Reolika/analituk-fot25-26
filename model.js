@@ -7,10 +7,15 @@ function lambdas(hi, ai, settings){
   // если явные настройки не переданы
   const div = divOf(H);
   const s = settings || (DB.league && DB.league[div]) || DB.settings;
-  // средняя атака берётся по дивизионам участвующих команд — так РПЛ и ФНЛ не искажают друг друга
-  const divs = [...new Set([divOf(H), divOf(A)])];
-  const pool = DB.teams.filter(t => divs.includes(divOf(t)));
-  const L = pool.reduce((s,t)=>s+t.xgf, 0) / pool.length;
+  // у каждой лиги своя результативность: нормируем на среднюю атаку дивизиона соперника,
+  // иначе матч РПЛ против ФНЛ получает смешанную (неправдоподобную) базу
+  const avgAtk = d => {
+    const pool = DB.teams.filter(t => divOf(t) === d);
+    const sum = pool.reduce((acc, t) => acc + t.xgf, 0);
+    return (pool.length && sum > 0) ? sum / pool.length : 1;
+  };
+  const LH = avgAtk(divOf(H));
+  const LA = avgAtk(divOf(A));
    const fh = adaptFactor(H), fa = adaptFactor(A);
 
   // динамическая сила (Этап 3): если включена и есть матчи — подставляем атаку/оборону
@@ -22,8 +27,8 @@ function lambdas(hi, ai, settings){
     if(dA){ Aatk = dA.atk; Adef = dA.def; }
   }
 
-  const lh = Math.max(0.05, Hatk * fh.atk * Adef * fa.def / L * s.homeBoost * H.mod);
-  const la = Math.max(0.05, Aatk * fa.atk * Hdef * fh.def / L * s.awayPenalty * A.mod);
+  const lh = Math.max(0.05, Hatk * fh.atk * Adef * fa.def / LA * s.homeBoost * H.mod);
+  const la = Math.max(0.05, Aatk * fa.atk * Hdef * fh.def / LH * s.awayPenalty * A.mod);
   return {lh: applySquad(lh, hi), la: applySquad(la, ai)};
 }
 
@@ -102,6 +107,116 @@ function matchProbs(lh, la, settings){
   }
   const s = pw+pd+pl;
   return {pw:pw/s, pd:pd/s, pl:pl/s, over25:over/s, btts:btts/s, best:{...best, p:best.p/s}, m, lh, la};
+}
+
+/* Разбор λ на множители: для экрана «почему так».
+   Возвращает те же числа, что lambdas(), плюс вклад каждого коэффициента. */
+function lambdaBreakdown(hi, ai, settings){
+  const H = DB.teams[hi], A = DB.teams[ai];
+  const div = divOf(H);
+  const s = settings || (DB.league && DB.league[div]) || DB.settings ||
+    { homeBoost: 1.10, awayPenalty: 0.95, dixonColes: -0.08 };
+  const avgAtk = d => {
+    const pool = DB.teams.filter(t => divOf(t) === d);
+    const sum = pool.reduce((acc, t) => acc + t.xgf, 0);
+    return (pool.length && sum > 0) ? sum / pool.length : 1;   // защита от пустой базы
+  };
+  const LH = avgAtk(divOf(H));
+  const LA = avgAtk(divOf(A));
+  const L = LH;                                              // для подписи: база домашней лиги
+  const fh = adaptFactor(H), fa = adaptFactor(A);
+
+  let Hatk = H.xgf, Hdef = H.xga, Aatk = A.xgf, Adef = A.xga;
+  let dynamic = false;
+  if(typeof USE_DYNAMIC !== 'undefined' && USE_DYNAMIC){
+    const dH = dynXg(hi, true), dA = dynXg(ai, false);
+    if(dH){ Hatk = dH.atk; Hdef = dH.def; }
+    if(dA){ Aatk = dA.atk; Adef = dA.def; }
+    dynamic = true;
+  }
+
+  const baseH = Hatk * Adef / LA;     // атака хозяев против обороны гостей, база лиги гостей
+  const baseA = Aatk * Hdef / LH;     // атака гостей против обороны хозяев, база лиги хозяев
+  const rawH = baseH * fh.atk * fa.def * s.homeBoost * (H.mod || 1);
+  const rawA = baseA * fa.atk * fh.def * s.awayPenalty * (A.mod || 1);
+  const squadH = rawH > 0 ? applySquad(rawH, hi) / rawH : 1;
+  const squadA = rawA > 0 ? applySquad(rawA, ai) / rawA : 1;
+
+  return {
+    lh: rawH * squadH,
+    la: rawA * squadA,
+    div, L, dynamic,
+    homeBoost: s.homeBoost,
+    awayPenalty: s.awayPenalty,
+    rho: s.dixonColes ?? -0.08,
+    H: { name: H.name, atk: Hatk, def: Hdef, adaptAtk: fh.atk, adaptDef: fh.def, mod: H.mod || 1, squad: squadH, base: baseH },
+    A: { name: A.name, atk: Aatk, def: Adef, adaptAtk: fa.atk, adaptDef: fa.def, mod: A.mod || 1, squad: squadA, base: baseA }
+  };
+}
+
+/* Полный разбор матча для экрана «почему так»: λ с множителями,
+   вероятности исходов, «честные» коэффициенты и топ-3 счёта. */
+function matchBreakdown(hi, ai, settings){
+  const b = lambdaBreakdown(hi, ai, settings);
+  const probs = matchProbs(b.lh, b.la, settings);
+
+  // 1/p с защитой от нуля: при p = 0 коэффициент не существует
+  const fairOdds = p => (p > 0 ? Math.round((100 / p)) / 100 : null);
+
+  const cells = [];
+  probs.m.forEach((row, h) => row.forEach((p, a) => { if(p > 0) cells.push({ h, a, p }); }));
+  cells.sort((x, y) => y.p - x.p);
+  const top = cells.slice(0, 3);
+
+  return Object.assign({}, b, {
+    probs,
+    odds: { pw: fairOdds(probs.pw), pd: fairOdds(probs.pd), pl: fairOdds(probs.pl) },
+    top
+  });
+}
+
+/* Факты для авто-разбора: только реальные поля команд и результаты расчёта. */
+function matchInsight(hi, ai, breakdown){
+  const bd = breakdown || matchBreakdown(hi, ai);
+  const H = DB.teams[hi], A = DB.teams[ai];
+  const p = bd.probs;
+  const margin = p.pw - p.pl;
+  const favorite = Math.abs(margin) < 0.12 ? 'even' : (margin > 0 ? 'home' : 'away');
+  const total = bd.lh + bd.la;
+  const tempo = total >= 3.2 ? 'high' : (total <= 2.4 ? 'low' : 'mid');
+  const favName = favorite === 'home' ? H.name : (favorite === 'away' ? A.name : null);
+
+  const factors = [];
+  if(favorite === 'even') factors.push('исходы близки: разница между П1 и П2 меньше 12 п.п.');
+  else factors.push(favName + ' — фаворит с перевесом ' + Math.round(Math.abs(margin) * 100) + ' п.п.');
+
+  const homeEdge = bd.homeBoost >= 1.05;
+  if(homeEdge) factors.push('домашнее поле даёт хозяевам ×' + bd.homeBoost.toFixed(2) + ' к λ');
+  if(bd.awayPenalty < 0.99) factors.push('гостевой коэффициент ×' + bd.awayPenalty.toFixed(2));
+  if(bd.H.adaptAtk > 1.02 || bd.H.adaptDef > 1.02) factors.push(H.name + ': адаптация новичка ещё влияет на λ');
+  if(bd.A.adaptAtk > 1.02 || bd.A.adaptDef > 1.02) factors.push(A.name + ': адаптация новичка ещё влияет на λ');
+  if(Math.abs(bd.H.squad - 1) > 0.02) factors.push('состав ' + H.name + ' корректирует λ на ×' + bd.H.squad.toFixed(2));
+  if(Math.abs(bd.A.squad - 1) > 0.02) factors.push('состав ' + A.name + ' корректирует λ на ×' + bd.A.squad.toFixed(2));
+  if(H.tactic || A.tactic) factors.push('тактика: ' + (H.tactic || '—') + ' против ' + (A.tactic || '—'));
+  if(H.formation || A.formation) factors.push('схемы: ' + (H.formation || '—') + ' и ' + (A.formation || '—'));
+
+  const top = bd.top[0] || null;
+  return {
+    favorite, favName, margin, tempo, total,
+    factors,
+    headline: favorite === 'even'
+      ? 'Равный матч: ' + Math.round(p.pw * 100) + '% / ' + Math.round(p.pd * 100) + '% / ' + Math.round(p.pl * 100) + '%'
+      : favName + ': ' + Math.round(Math.max(p.pw, p.pl) * 100) + '% на победу',
+    tempoText: tempo === 'high' ? 'открытый матч, ожидаемый тотал ' + total.toFixed(2)
+      : tempo === 'low' ? 'низовой сценарий, ожидаемый тотал ' + total.toFixed(2)
+      : 'умеренный темп, ожидаемый тотал ' + total.toFixed(2),
+    markets: {
+      over25: p.over25,
+      btts: p.btts,
+      best: top ? { h: top.h, a: top.a, p: top.p } : null
+    },
+    expected: { lh: bd.lh, la: bd.la }
+  };
 }
 
 /* ================== СИМУЛЯЦИЯ (чистая логика, без рендера) ================== */

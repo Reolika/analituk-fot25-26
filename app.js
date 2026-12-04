@@ -279,11 +279,80 @@ document.addEventListener('keydown', e => {
 });
 
 /* ================== КАЛЬКУЛЯТОР ================== */
-function fillSelect(sel, opts){
+function fillSelect(sel, opts, div){
+  if(!sel) return;
   const prev = sel.value;
-  sel.innerHTML = DB.teams.map((t,i)=>`<option value="${i}">${esc(t.name)}</option>`).join('');
-  sel.value = (prev !== '' && prev < DB.teams.length) ? prev : (opts?.def ?? 0);
+  const all = DB.teams.map((t, i) => ({ t, i }));
+  const allowed = div ? all.filter(x => (x.t.div || 'rpl') === div) : all;
+  const opt = x => `<option value="${x.i}">${esc(x.t.name)}</option>`;
+  let html;
+  if(div){
+    html = allowed.map(opt).join('');
+  } else {
+    // без фильтра — разделяем лиги группами, но выбирать можно любую команду
+    const rpl = allowed.filter(x => (x.t.div || 'rpl') !== 'fnl');
+    const fnl = allowed.filter(x => (x.t.div || 'rpl') === 'fnl');
+    html = `<optgroup label="РПЛ">${rpl.map(opt).join('')}</optgroup>` +
+      `<optgroup label="ФНЛ">${fnl.map(opt).join('')}</optgroup>`;
+  }
+  sel.innerHTML = html;
+  if(prev !== '' && allowed.some(x => String(x.i) === prev)){
+    sel.value = prev;
+    return;
+  }
+  const defPos = opts && Number.isInteger(opts.def) ? opts.def : 0;
+  sel.value = allowed[defPos] ? String(allowed[defPos].i) : (allowed[0] ? String(allowed[0].i) : '');
 }
+/* ================== РАЗБОР ПРОГНОЗА ================== */
+function whyBlock(hi, ai, r){
+  if(typeof matchBreakdown !== 'function' || typeof matchInsight !== 'function') return '';
+  const b = matchBreakdown(hi, ai);
+  const ins = matchInsight(hi, ai, b);
+  const f = x => x.toFixed(2);
+  const pctf = p => (p * 100).toFixed(1) + '%';
+  const odd = o => (o == null ? '—' : o.toFixed(2));
+  const fo = p => (p > 0 ? (1 / p).toFixed(2) : '—');
+  const manual = Math.abs(r.lh - b.lh) > 0.005 || Math.abs(r.la - b.la) > 0.005;
+
+  const row = (label, hv, av) =>
+    `<tr><td class="l">${label}</td><td>${hv}</td><td>${av}</td></tr>`;
+
+  const chainH = `${f(b.H.base)} × ${f(b.H.adaptAtk * b.H.adaptDef)} × ${f(b.homeBoost)} × ${f(b.H.mod)} × ${f(b.H.squad)}`;
+  const chainA = `${f(b.A.base)} × ${f(b.A.adaptAtk * b.A.adaptDef)} × ${f(b.awayPenalty)} × ${f(b.A.mod)} × ${f(b.A.squad)}`;
+
+  return `
+    <h3>Разбор прогноза</h3>
+    ${manual ? '<p class="note" style="color:var(--amber)">Вероятности выше посчитаны по введённым λ; разбор ниже — по модели на текущих настройках.</p>' : ''}
+    <p class="why-head">${esc(ins.headline)}. ${esc(ins.tempoText)}.</p>
+    <ul class="why-factors">${ins.factors.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <table class="why-table">
+      <tr><th class="l">Множитель λ</th><th>${esc(b.H.name)}</th><th>${esc(b.A.name)}</th></tr>
+      ${row('База: атака × оборона / средняя лиги', f(b.H.base), f(b.A.base))}
+      ${row('Адаптация (атака × оборона)', f(b.H.adaptAtk * b.H.adaptDef), f(b.A.adaptAtk * b.A.adaptDef))}
+      ${row('Дом / гость', f(b.homeBoost), f(b.awayPenalty))}
+      ${row('Модификатор команды', f(b.H.mod), f(b.A.mod))}
+      ${row('Поправка состава', f(b.H.squad), f(b.A.squad))}
+      ${row('<b>λ на выходе</b>', '<b>' + f(b.lh) + '</b>', '<b>' + f(b.la) + '</b>')}
+    </table>
+    <p class="note">Цепочка: ${esc(chainH)} = ${f(b.lh)} у хозяев · ${esc(chainA)} = ${f(b.la)} у гостей.
+      Средняя атака лиги L = ${f(b.L)}${b.dynamic ? ' · сила по форме (USE_DYNAMIC)' : ''}${typeof USE_SQUAD !== 'undefined' && USE_SQUAD ? ' · состав учтён (USE_SQUAD)' : ''}.
+      Диксон–Коулз ρ = ${f(b.rho)}.</p>
+    <div class="odds-row">
+      <span class="tile-odd"><b>${odd(b.odds.pw)}</b> П1 · ${pctf(b.probs.pw)}</span>
+      <span class="tile-odd"><b>${odd(b.odds.pd)}</b> X · ${pctf(b.probs.pd)}</span>
+      <span class="tile-odd"><b>${odd(b.odds.pl)}</b> П2 · ${pctf(b.probs.pl)}</span>
+      <span class="tile-odd"><b>${fo(b.probs.over25)}</b> ТБ 2.5 · ${pctf(b.probs.over25)}</span>
+      <span class="tile-odd"><b>${fo(b.probs.btts)}</b> ОЗ · ${pctf(b.probs.btts)}</span>
+    </div>
+    <p class="note">Топ-3 счёта: ${b.top.map(t => `${t.h}:${t.a} — ${pctf(t.p)}`).join(' · ')}</p>`;
+}
+
+// калькулятор: списки разделены по лигам группами, но выбрать можно любую команду
+function fillCalcSelects(){
+  fillSelect($('#calcHome'), { def: 0 });
+  fillSelect($('#calcAway'), { def: 1 });
+}
+
 function calcRun(){
   const hi = +$('#calcHome').value, ai = +$('#calcAway').value, out = $('#calcOut');
   if(hi === ai){ out.innerHTML = '<p>Выберите две разные команды.</p>'; return; }
@@ -335,7 +404,9 @@ function calcRun(){
       <div style="width:${r.pl*100}%;background:${esc(A.color||'#0b1f3a')}"></div>
     </div>
     ${wasClamped ? '<p class="note" style="color:var(--amber)">Ручные λ ограничены допустимым диапазоном 0.01–5.</p>' : ''}
+    ${(H.div || 'rpl') !== (A.div || 'rpl') ? '<p class="note" style="color:var(--amber)">Команды из разных лиг: λ считаются по базовой результативности каждой лиги. Такие матчи бывают только в стыках.</p>' : ''}
     <p class="note">λ хозяев: <b>${r.lh.toFixed(2)}</b> · λ гостей: <b>${r.la.toFixed(2)}</b></p>
+    ${whyBlock(hi, ai, r)}
     <div class="tiles">
       <div class="tile"><div class="t-label">Больше 2.5 гола</div><div class="t-value">${pct(r.over25)}</div></div>
       <div class="tile"><div class="t-label">Обе забьют</div><div class="t-value">${pct(r.btts)}</div></div>
@@ -1575,6 +1646,18 @@ let FIXTURES_FAILS = 0;       // подряд идущие ошибки загр
 let roundTouched = false;
 let roundStatusFilter = 'all'; // all | live | finished | upcoming
 
+// время последней синхронизации общей базы матчей (для индикатора источника)
+let HISTORY_AT = (() => {
+  try{
+    const t = localStorage.getItem('rpl_history_sync_at');
+    return t ? new Date(t) : null;
+  }catch(e){ return null; }
+})();
+function markHistorySync(){
+  HISTORY_AT = new Date();
+  try{ localStorage.setItem('rpl_history_sync_at', HISTORY_AT.toISOString()); }catch(e){}
+}
+
 let PLAYERS_ROWS = [];
 let PLAYER_STATS = [];
 let TEAM_LOGOS = new Map();
@@ -1902,6 +1985,82 @@ function roundCard(hi, ai, home, away, score, probs, exp, badge, exactHit, rnd){
     </div>`;
 }
 
+// откуда взялись данные тура: онлайн-расписание, локальная база матчей или ничего
+function roundSourceBadge(){
+  const time = d => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const day = d => d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+  if(FIXTURES_AT){
+    const stale = FIXTURES_FAILS > 0 ? ' · сервер не отвечает' : '';
+    return `<span class="round-live">Источник: онлайн-расписание · обновлено ${time(FIXTURES_AT)}${stale}</span>`;
+  }
+  if(HISTORY.length){
+    const at = HISTORY_AT ? ` · синхронизировано ${day(HISTORY_AT)}, ${time(HISTORY_AT)}` : '';
+    return `<span class="round-src">Источник: локальная база матчей${at} · календарь недоступен</span>`;
+  }
+  return '<span class="round-src">Источник: данных нет — ни расписания, ни истории</span>';
+}
+
+// авто-разбор тура: главный матч и итог по сыгранным
+function roundAutoPanel(items, roundNum){
+  const meta = (items || []).map(i => i.meta).filter(Boolean);
+  if(!meta.length) return '';
+  const pct = x => Math.round(x * 100) + '%';
+  const outcome = ['П1', 'X', 'П2'];
+  const pair = m => esc(m.home) + ' — ' + esc(m.away);
+  const probsLine = m => [m.probs[0], m.probs[1], m.probs[2]].map(pct).join(' / ');
+
+  let main = meta[0], mainClose = -1;
+  let fav = meta[0], favMargin = -1;
+  meta.forEach(m => {
+    const margin = Math.abs(m.probs[0] - m.probs[2]);
+    if(1 - margin > mainClose){ mainClose = 1 - margin; main = m; }
+    if(margin > favMargin){ favMargin = margin; fav = m; }
+  });
+
+  const played = meta.filter(m => m.done && Number.isFinite(m.gh) && Number.isFinite(m.ga));
+  let hits = 0, expSum = 0, factSum = 0, surprise = null;
+  played.forEach(m => {
+    const pick = m.probs.indexOf(Math.max(...m.probs));
+    const fact = m.gh > m.ga ? 0 : (m.gh < m.ga ? 2 : 1);
+    const hit = pick === fact;
+    if(hit) hits++;
+    expSum += m.lh + m.la;
+    factSum += m.gh + m.ga;
+    if(!hit && (!surprise || m.probs[pick] > surprise.conf)) surprise = { m, pick, conf: m.probs[pick] };
+  });
+
+  const mainHtml = `<div class="rp-block">
+      <div class="rp-label">Главный матч тура</div>
+      <div class="rp-main">${pair(main)} <span>${probsLine(main)}</span></div>
+      <div class="rp-note">${mainClose > 0.7 ? 'самая близкая развязка' : 'заметный перевес фаворита'} · ожид. тотал ${(main.lh + main.la).toFixed(2)}</div>
+    </div>`;
+
+  let resultHtml;
+  if(!played.length){
+    resultHtml = `<div class="rp-block">
+        <div class="rp-label">Итог тура</div>
+        <div class="rp-note">Сыгранных матчей пока нет — сравнение появится после первых результатов.</div>
+      </div>`;
+  } else {
+    const expAvg = expSum / played.length;
+    const factAvg = factSum / played.length;
+    const surpriseText = surprise
+      ? 'сюрприз: ' + pair(surprise.m) + ' ' + surprise.m.gh + ':' + surprise.m.ga + ' — модель ждала ' + outcome[surprise.pick] + ' (' + pct(surprise.conf) + ')'
+      : 'модель угадала все исходы тура';
+    resultHtml = `<div class="rp-block">
+        <div class="rp-label">Итог тура</div>
+        <div class="rp-main">исходов угадано ${hits} из ${played.length} <span>${Math.round(hits / played.length * 100)}%</span></div>
+        <div class="rp-note">тотал: ожид. ${expAvg.toFixed(2)} · факт ${factAvg.toFixed(2)} · ${surpriseText}</div>
+      </div>`;
+  }
+
+  const favHtml = (favMargin > 0.3 && fav !== main)
+    ? `<div class="rp-note rp-fav">Крупный перекос: ${pair(fav)} — ${probsLine(fav)}</div>`
+    : '';
+
+  return `<div class="round-panel">${mainHtml}${resultHtml}</div>${favHtml}`;
+}
+
 function renderRound(){
   const listEl = $('#roundList'); if(!listEl) return;
   const rounds = roundSet(roundDiv);
@@ -1913,6 +2072,7 @@ function renderRound(){
   if(!rounds.length){
     roundNum = null;
     if($('#roundSummary')) $('#roundSummary').innerHTML = '<span>В истории пока нет матчей этой лиги.</span>';
+    if($('#roundPanel')) $('#roundPanel').innerHTML = '';
     listEl.innerHTML = '';
     if($('#roundPrev')) $('#roundPrev').disabled = true;
     if($('#roundNext')) $('#roundNext').disabled = true;
@@ -1973,7 +2133,8 @@ function renderRound(){
     const score = ((done || live) && Number.isFinite(+f.gh) && Number.isFinite(+f.ga)) ? `${f.gh}:${f.ga}` : '—';
     items.push({
       status: done ? 'finished' : (live ? 'live' : 'upcoming'),
-      html: roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum)
+      html: roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum),
+      meta: { home: f.home, away: f.away, lh, la, probs, gh: +f.gh, ga: +f.ga, done }
     });
   });
 
@@ -1995,17 +2156,18 @@ function renderRound(){
     items.push({
       status: 'finished',
       html: roundCard(hi, ai, m.home, m.away, `${m.gh}:${m.ga}`, probs, exp,
-        `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`, exactHit, roundNum)
+        `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`, exactHit, roundNum),
+      meta: { home: m.home, away: m.away, lh, la, probs, gh: +m.gh, ga: +m.ga, done: true }
     });
   });
+
+  if($('#roundPanel')) $('#roundPanel').innerHTML = roundAutoPanel(items, roundNum);
 
   const acc = played ? Math.round(hits / played * 100) : 0;
   const total = items.length;
   const expAvg = expN ? expSum / expN : 0;
   const factAvg = factN ? factSum / factN : 0;
-  const stamp = FIXTURES_AT
-    ? `<span class="round-live">онлайн · задержка до 10 мин · обновлено ${FIXTURES_AT.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>`
-    : '<span class="round-src">расписание календаря недоступно · карточки собраны по истории матчей</span>';
+  const stamp = roundSourceBadge();
   const totals = expN
     ? `<span>Тотал: ожид. <b>${expAvg.toFixed(2)}</b>${factN ? ' · факт <b>' + factAvg.toFixed(2) + '</b>' : ''}</span>`
     : '';
@@ -2052,12 +2214,10 @@ function openMatchCard(el){
       +f.round === rnd && f.home === nameH && f.away === nameA &&
       f.status === 'finished' && Number.isFinite(+f.gh) && Number.isFinite(+f.ga));
     const m = fromHistory || (fromFx ? { home: fromFx.home, away: fromFx.away, round: rnd, gh: +fromFx.gh, ga: +fromFx.ga } : null);
-  activateTab('tab-calc');
-  if($('#calcHome')) $('#calcHome').value = String(hi);
-  if($('#calcAway')) $('#calcAway').value = String(ai);
   if($('#ovH')) $('#ovH').value = '';
   if($('#ovA')) $('#ovA').value = '';
-  calcRun();
+  // openCalc сам переключит лигу калькулятора и заполнит списки нужными командами
+  openCalc(nameH, nameA);
   if(typeof syncH2HFromCalc === 'function'){ syncH2HFromCalc(); renderH2H(); }
   renderMatchInfo(m, hi, ai);
   window.scrollTo({top:0, behavior:'smooth'});
@@ -2088,6 +2248,8 @@ function renderMatchInfo(m, hi, ai){
       <div class="tile"><div class="t-label">Исход по модели</div><div class="t-value">${['П1','Х','П2'][pred]} <small>${(probs[pred]*100).toFixed(0)}%</small></div></div>
       <div class="tile"><div class="t-label">Счёт угадан</div><div class="t-value ${exact ? 'ok' : 'no'}">${exact ? 'да' : 'нет'}</div></div>
       <div class="tile"><div class="t-label">Исход угадан</div><div class="t-value ${hit ? 'ok' : 'no'}">${hit ? 'да' : 'нет'}</div></div>
+      <div class="tile"><div class="t-label">Хозяева: ожид. → факт</div><div class="t-value">${lh.toFixed(2)} → ${m.gh} <small>${(m.gh - lh >= 0 ? '+' : '') + (m.gh - lh).toFixed(2)}</small></div></div>
+      <div class="tile"><div class="t-label">Гости: ожид. → факт</div><div class="t-value">${la.toFixed(2)} → ${m.ga} <small>${(m.ga - la >= 0 ? '+' : '') + (m.ga - la).toFixed(2)}</small></div></div>
     </div>
     <p class="note">Это фактический результат матча; расчёт ниже — по текущим настройкам базы.</p>
     <button class="btn alt" id="backToRounds" type="button">← Ко всем турам</button>`;
@@ -2134,14 +2296,22 @@ if($('#roundNow')) $('#roundNow').addEventListener('click', () => {
   renderRound();
 });
 
-// стрелки листают туры, если фокус не в поле ввода
+// стрелки листают туры, Enter открывает первый матч тура (если фокус не в поле)
 document.addEventListener('keydown', e => {
-  if(e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const isArrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+  if(!isArrow && e.key !== 'Enter') return;
   if(document.querySelector('.tab.active')?.id !== 'tab-round') return;
   const t = e.target;
   if(t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-  e.preventDefault();
-  stepRound(e.key === 'ArrowLeft' ? -1 : 1);
+  if(isArrow){
+    e.preventDefault();
+    stepRound(e.key === 'ArrowLeft' ? -1 : 1);
+    return;
+  }
+  // Enter: если карточка в фокусе — её обработает сама карточка, иначе открываем первую
+  if(t && t.closest && t.closest('.rm-card')) return;
+  const first = document.querySelector('#roundList .rm-card');
+  if(first){ e.preventDefault(); openMatchCard(first); }
 });
 
 if($('#toRounds')) $('#toRounds').addEventListener('click', () => activateTab('tab-round'));
@@ -2312,6 +2482,9 @@ function openCalc(homeName, awayName){
   activateTab('tab-calc');
   const sh = $('#calcHome'), sa = $('#calcAway');
   if(!sh || !sa) return;
+
+  // списки содержат все команды, разделённые по лигам группами
+  fillCalcSelects();
   sh.value = String(hi);
   sa.value = String(ai);
   calcRun();
@@ -2422,8 +2595,7 @@ initCollapsibles();
 
 /* ================== ОБНОВЛЕНИЕ ВСЕГО ================== */
 function refreshAll(){
-  fillSelect($('#calcHome'), {def:0});
-  fillSelect($('#calcAway'), {def:1});
+  fillCalcSelects();
   calcRun();
   renderBase();
   fillH2H();
