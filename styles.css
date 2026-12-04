@@ -602,7 +602,7 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
 .club-name{font-weight:700;font-size:16px;line-height:1.15}
 .club-sub{font-size:12px;color:var(--muted)}
 .club-agg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.club-agg ,127,127,.12);border-radius:10px;padding:6px 8px;text-align:center}
+.club-agg div{background:rgba(127,127,127,.12);border-radius:10px;padding:6px 8px;text-align:center}
 .club-agg b{display:block;font-size:15px}
 .club-agg span{font-size:11px;color:var(--muted)}
 .club-roster{width:100%;font-size:12.5px;border-collapse:collapse}
@@ -614,8 +614,8 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
 [data-edit]:hover{border-color:var(--line)}
 .club-cell-input{width:46px;font:inherit;text-align:center;border:1px solid var(--accent);border-radius:6px;background:var(--surface);color:inherit}
 
-.n.club-logo{width:36px;height:36px;object-fit:contain;background:#fff;border-radius:9px;padding:3px;flex:0 0 auto}
-.n.club-card{cursor:pointer}
+.club-logo{width:36px;height:36px;object-fit:contain;background:#fff;border-radius:9px;padding:3px;flex:0 0 auto}
+.club-card{cursor:pointer}
 .club-card .club-roster-wrap{display:block}
 .club-card.collapsed .club-roster-wrap{display:none}
 .club-card.collapsed{padding-bottom:14px}
