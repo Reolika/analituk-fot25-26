@@ -61,10 +61,18 @@ async function remoteRefreshSession(){
     return false;
   }
 }
-// сессия больше не годится: чистим её и возвращаем интерфейс в гостевой режим
-function remoteDropSession(){
+// сессия больше не годится: чистим её и возвращаем интерфейс в гостевой режим.
+// keepData — для истёкшего refresh_token: локальные данные остаются у пользователя
+// и не уезжают в чужой аккаунт при следующем входе.
+function remoteDropSession(opts){
+  const keepData = !!(opts && opts.keepData);
   remoteSaveSession(null);
-  if(typeof unlinkAccount === 'function') unlinkAccount();
+  if(keepData){
+    if(typeof LINKED_TO_ACCOUNT !== 'undefined') LINKED_TO_ACCOUNT = false;
+    if(typeof setLinkedOwner === 'function') setLinkedOwner('');
+  } else if(typeof unlinkAccount === 'function'){
+    unlinkAccount();
+  }
   if(typeof refreshAdminRole === 'function'){ try{ refreshAdminRole(); }catch(e){} }
   else if(typeof renderAccount === 'function'){ try{ renderAccount(); }catch(e){} }
 }
@@ -77,7 +85,9 @@ async function remoteAuthFetch(url, build){
   if(res.status === 401 && REMOTE.session && REMOTE.session.refresh_token){
     if(await remoteRefreshSession()) res = await fetch(url, build());
   }
-  if(res.status === 401) remoteDropSession();
+  // 401 после попытки обновить токен: сессия истекла. Данные не стираем —
+  // иначе сетевой сбой или протухший refresh_token уничтожили бы локальную работу.
+  if(res.status === 401) remoteDropSession({ keepData: true });
   return res;
 }
 
@@ -293,6 +303,7 @@ async function remoteMergeMatches(){
       added++;
     });
     if(added) saveHistory();
+    if(typeof markHistorySync === 'function') markHistorySync();
     return { ok:true, added, total: rows.length };
   }catch(e){
     console.warn('Supabase: не удалось загрузить общие матчи.', e);

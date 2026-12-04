@@ -16,6 +16,8 @@ const browserGlobals = {
   clearInterval: 'readonly',
   atob: 'readonly',
   btoa: 'readonly',
+  URL: 'readonly',
+  location: 'readonly',
   Event: 'readonly'
 };
 
@@ -40,7 +42,9 @@ const projectGlobals = [
   'remoteAuthFetch', 'remoteRefreshSession', 'refreshAdminRole', 'renderAccount',
   'remoteLoadFixtures', 'remoteLoadSyncInfo', 'remoteLoadLogos', 'remoteLoadPlayers',
   'remoteLoadScorers', 'TEAM_LINEUPS', 'SQUADS_VERSION',
-  'lambdaBreakdown', 'matchBreakdown', 'matchInsight'
+  'lambdaBreakdown', 'matchBreakdown', 'matchInsight',
+  'safeUrl', 'validProbs', 'sanitizeSettings', 'setLinkedOwner', 'linkedOwner',
+  'markHistorySync'
 ];
 
 // Объявления проекта становятся глобалами, поэтому no-redeclare по ним отключён:

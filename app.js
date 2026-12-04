@@ -7,9 +7,46 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pct = p => (p*100).toFixed(1)+'%';
 
+// Разрешены только https-адреса и локальные файлы assets/ — всё остальное
+// (javascript:, data:, http:, обход каталога) превращается в пустую строку.
+function safeUrl(url){
+  if(typeof url !== 'string') return '';
+  const s = url.trim();
+  if(!s) return '';
+  if(s.slice(0, 7) === 'assets/' && s.indexOf('..') === -1) return s;
+  try{
+    const u = new URL(s, location.href);
+    if(u.protocol === 'https:') return u.href;
+  }catch(e){}
+  return '';
+}
+
 function validTeam(t){
-  return t && typeof t.name === 'string' && typeof t.xgf === 'number' && isFinite(t.xgf)
-      && typeof t.xga === 'number' && isFinite(t.xga);
+  if(!t || typeof t.name !== 'string' || !t.name.trim()) return false;
+  if(!Number.isFinite(t.xgf) || !Number.isFinite(t.xga)) return false;
+  if(t.xgf < 0 || t.xga < 0 || t.xgf > 10 || t.xga > 10) return false;
+  if(t.div != null && t.div !== 'rpl' && t.div !== 'fnl') return false;
+  if(t.mod != null && !Number.isFinite(+t.mod)) return false;
+  if(t.logo && !safeUrl(t.logo)) return false;
+  return true;
+}
+
+// вероятности: матрица из конечных чисел в диапазоне [0, 1]
+function validProbs(p){
+  if(p == null) return true;
+  if(typeof p !== 'object') return false;
+  for(const div of ['rpl', 'fnl']){
+    const d = p[div];
+    if(!d) continue;
+    if(!Array.isArray(d.matrix)) return false;
+    for(const row of d.matrix){
+      if(!Array.isArray(row)) return false;
+      for(const cell of row){
+        if(!Number.isFinite(cell) || cell < 0 || cell > 1) return false;
+      }
+    }
+  }
+  return true;
 }
 /* divOf / idxOf — в data.js */
 
@@ -41,6 +78,18 @@ function applySquads(db){
   db.__squadsDirty = true;
   return db;
 }
+// параметры модели из хранилища/импорта: только конечные числа в разумных пределах
+function sanitizeSettings(s, fb){
+  const out = Object.assign({}, fb);
+  if(s && typeof s === 'object'){
+    const hb = +s.homeBoost, ap = +s.awayPenalty, dc = +s.dixonColes;
+    if(Number.isFinite(hb) && hb >= 0.5 && hb <= 3) out.homeBoost = hb;
+    if(Number.isFinite(ap) && ap >= 0.3 && ap <= 2) out.awayPenalty = ap;
+    if(Number.isFinite(dc) && dc >= -0.5 && dc <= 0.5) out.dixonColes = dc;
+  }
+  return out;
+}
+
 function loadDB(){
   // Порядок команд и деление на лиги берём из data.js: сохранённая копия могла
   // остаться от старой версии базы, и тогда команды вставали не на свои места.
@@ -55,10 +104,12 @@ function loadDB(){
         const s = saved.get(t.name);
         if(!s) return;
         for(const k in t){ if(k !== 'name' && k !== 'div' && (k in s)) t[k] = s[k]; }
+        t.logo = safeUrl(t.logo);
+        if(!Number.isFinite(+t.mod)) t.mod = 1;
       });
       return applySquads(ensureLeague({
         teams: canon,
-        settings: Object.assign({}, defaults, d.settings || {}),
+        settings: sanitizeSettings(d.settings, defaults),
         probs: null,   // кэш вероятностей всегда считается заново: состав и заявки могли обновиться
         league: d.league,
         squadsVersion: d.squadsVersion
@@ -567,9 +618,10 @@ function renderProbs(){
 
 /* ================== СРАВНЕНИЕ ЛИЦОМ К ЛИЦУ ================== */
 function crestImg(t, size){
-  if(!t || !t.logo)
+  const src = t ? safeUrl(t.logo) : '';
+  if(!src)
     return `<span class="dot" style="background:${t ? esc(t.color||'#8a97b5') : '#8a97b5'};width:${size-4}px;height:${size-4}px"></span>`;
-  return `<img class="crest" style="width:${size}px;height:${size}px" src="${esc(t.logo)}" ` +
+  return `<img class="crest" style="width:${size}px;height:${size}px" src="${esc(src)}" ` +
     `onerror="this.outerHTML='<span class=&quot;dot&quot; style=&quot;background:${esc(t.color)}&quot;></span>'">`;
 }
 
@@ -820,8 +872,10 @@ $('#exportBtn').onclick = ()=>{ $('#io').value = JSON.stringify(DB, null, 2); };
 $('#importBtn').onclick = ()=>{
   try{
     const d = JSON.parse($('#io').value);
-    if(!d.teams || d.teams.length !== 34) throw new Error('Нужно ровно 34 команд');
-    if(!d.teams.every(validTeam)) throw new Error('В одной из команд некорректные поля (name/xgf/xga)');
+    if(!d || !Array.isArray(d.teams) || d.teams.length !== 34) throw new Error('Нужно ровно 34 команд');
+    if(!d.teams.every(validTeam)) throw new Error('В одной из команд некорректные поля (name/xgf/xga/logo)');
+    if(!validProbs(d.probs)) throw new Error('Некорректные вероятности в файле');
+    d.settings = sanitizeSettings(d.settings, {homeBoost:1.10, awayPenalty:0.95, dixonColes:-0.08});
     DB = ensureLeague(d); DB.probs = null; saveDB(); refreshAll(); alert('Импорт выполнен');
   }catch(e){ alert('Ошибка импорта: '+e.message); }
 };
@@ -1667,7 +1721,10 @@ async function loadTeamLogos(){
   let rows = null;
   try{ rows = await remoteLoadLogos(); }catch(e){ return; }
   if(!Array.isArray(rows) || !rows.length) return;
-  TEAM_LOGOS = new Map(rows.filter(r => r && r.team_name).map(r => [r.team_name, r.logo_url]));
+  TEAM_LOGOS = new Map(rows
+    .filter(r => r && r.team_name)
+    .map(r => [r.team_name, safeUrl(r.logo_url)])
+    .filter(x => !!x[1]));
   renderClubs();
 }
 
@@ -1732,7 +1789,7 @@ function renderClubs(){
       </tr>`;
     }).join('');
 
-    const logo = TEAM_LOGOS.get(t.name);
+    const logo = safeUrl(TEAM_LOGOS.get(t.name));
     return `<article class="club-card collapsed" data-team="${esc(t.name)}" role="button" tabindex="0" aria-expanded="false">
       <div class="club-head">
         ${logo

@@ -8,8 +8,14 @@ const HIST_KEY = 'rpl2627_history_v1';
 function loadHistory(){
   try{
     const d = JSON.parse(localStorage.getItem(HIST_KEY));
-    if(d && Array.isArray(d))
-      return d.filter(m => m && m.home && m.away && Number.isFinite(m.gh) && Number.isFinite(m.ga));
+    if(Array.isArray(d))
+      return d
+        .filter(m => m && typeof m.home === 'string' && typeof m.away === 'string'
+          && m.home.length <= 60 && m.away.length <= 60 && m.home !== m.away
+          && Number.isFinite(+m.gh) && Number.isFinite(+m.ga)
+          && +m.gh >= 0 && +m.gh <= 20 && +m.ga >= 0 && +m.ga <= 20
+          && Number.isFinite(+m.round) && +m.round >= 1 && +m.round <= 100)
+        .map(m => Object.assign({}, m, { gh: +m.gh, ga: +m.ga, round: +m.round }));
   }catch(e){ console.warn('Аналитика РПЛ: не удалось прочитать историю - пусто.', e); }
   return [];
 }
@@ -181,7 +187,11 @@ const PRED_KEY = 'rpl2627_predictions_v1';
 function loadPredictions(){
   try{
     const d = JSON.parse(localStorage.getItem(PRED_KEY));
-    if(Array.isArray(d)) return d.filter(p => p && p.home && p.away && Array.isArray(p.probs) && p.probs.length === 3);
+    if(Array.isArray(d)) return d.filter(p => p
+      && typeof p.home === 'string' && typeof p.away === 'string'
+      && Array.isArray(p.probs) && p.probs.length === 3
+      && p.probs.every(x => Number.isFinite(x) && x >= 0 && x <= 1)
+      && Number.isFinite(+p.lh) && Number.isFinite(+p.la));
   }catch(e){ console.warn('Аналитика РПЛ: не удалось прочитать прогнозы.', e); }
   return [];
 }
@@ -420,17 +430,39 @@ async function syncMyPredictionsToCloud(){
 }
 
 // Полная привязка при входе: слить историю и прогнозы в облако и пометить активную связь.
+const OWNER_KEY = 'rpl_linked_owner';
+function linkedOwner(){ try{ return localStorage.getItem(OWNER_KEY) || ''; }catch(e){ return ''; } }
+function setLinkedOwner(v){ try{ v ? localStorage.setItem(OWNER_KEY, v) : localStorage.removeItem(OWNER_KEY); }catch(e){} }
+
 async function linkAccountOnSignIn(){
   if(typeof remoteSignedIn !== 'function' || !remoteSignedIn()) return { ok:false, reason:'no-signin' };
+  const me = (typeof remoteUserEmail === 'function' && remoteUserEmail()) ||
+    (typeof REMOTE !== 'undefined' && REMOTE.session && REMOTE.session.user && REMOTE.session.user.id) || '';
+
+  // на устройстве уже был другой аккаунт: чужие личные данные не отправляем и не смешиваем
+  const owner = linkedOwner();
+  if(owner && me && owner !== me){
+    LINKED_TO_ACCOUNT = false;
+    HISTORY = HISTORY.filter(m => m && m.shared);
+    PREDICTIONS = [];
+    saveHistory();
+    savePredictions();
+  }
+
   const h = await syncMyHistoryToCloud();
   const p = await syncMyPredictionsToCloud();
-  if(h.ok && p.ok) LINKED_TO_ACCOUNT = true;
+  if(h.ok && p.ok){
+    LINKED_TO_ACCOUNT = true;
+    setLinkedOwner(me);
+  }
   return { ok:h.ok && p.ok, history:h, predictions:p };
 }
 
 // Записать текущие локальные данные в облако (используется после каждого изменения при активной связи).
+// При сбое сети данные остаются локальными, а отправка повторяется с нарастающей паузой.
+let __cloudRetry = 0;
 async function pushDirtyToCloud(){
-  if(!LINKED_TO_ACCOUNT) return;
+  if(!LINKED_TO_ACCOUNT) return { ok:false, reason:'not-linked' };
   try{
     if(typeof remoteSignedIn === 'function' && remoteSignedIn()){
       const h = await remoteReplaceMyHistory(myPersonalHistory());
@@ -438,8 +470,18 @@ async function pushDirtyToCloud(){
         home:x.home, away:x.away, probs:[+x.probs[0], +x.probs[1], +x.probs[2]], lh:+x.lh, la:+x.la
       })));
       void h; void p;
+      __cloudRetry = 0;
+      return { ok:true };
     }
-  }catch(e){ console.warn('Supabase: не удалось записать изменения в облако.', e); }
+    return { ok:false, reason:'no-signin' };
+  }catch(e){
+    console.warn('Supabase: не удалось записать изменения в облако.', e);
+    __cloudRetry++;
+    if(__cloudRetry <= 5){
+      setTimeout(() => { if(LINKED_TO_ACCOUNT) queueCloudPush(); }, Math.min(30000, 2000 * __cloudRetry));
+    }
+    return { ok:false, reason:'error' };
+  }
 }
 // при разлогине снять флаг синхронизации и убрать личный кэш устройства,
 // иначе записи одного пользователя при следующем входе уедут в чужой аккаунт.
@@ -447,6 +489,7 @@ async function pushDirtyToCloud(){
 function unlinkAccount(){
   const wasLinked = LINKED_TO_ACCOUNT;
   LINKED_TO_ACCOUNT = false;
+  setLinkedOwner('');
   if(!wasLinked) return;           // не синхронизировано — оставляем данные на устройстве
   HISTORY = HISTORY.filter(m => m && m.shared);
   PREDICTIONS = [];
