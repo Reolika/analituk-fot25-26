@@ -157,7 +157,10 @@ async function remoteLoadFixtures(){
       '&order=kickoff_at.asc&limit=2000',
     { headers: remoteHeaders(false) }
   );
-  if(!res.ok) return null;
+  // null — только когда таблицы нет или запрос неверен; прочие ошибки пробрасываем,
+  // чтобы временный сбой сервера не отключал фикстуры до перезагрузки страницы.
+  if(res.status === 404 || res.status === 400) return null;
+  if(!res.ok) throw new Error('fixtures: HTTP ' + res.status);
   const rows = await res.json().catch(() => []);
   return Array.isArray(rows) ? rows : [];
 }

@@ -59,7 +59,7 @@ function loadDB(){
       return applySquads(ensureLeague({
         teams: canon,
         settings: Object.assign({}, defaults, d.settings || {}),
-        probs: d.probs || null,
+        probs: null,   // кэш вероятностей всегда считается заново: состав и заявки могли обновиться
         league: d.league,
         squadsVersion: d.squadsVersion
       }));
@@ -432,6 +432,7 @@ function buildDivProbs(div){
   return {rounds, summary, matrix: P};
 }
 function computeProbs(){
+  if(DB.probs) return DB.probs;   // кэш: сбрасывается через DB.probs = null при изменениях
   DB.probs = {rpl: buildDivProbs('rpl'), fnl: buildDivProbs('fnl')};
   return DB.probs;
 }
@@ -904,7 +905,7 @@ function simToggle() {
   const ROUNDS = simRounds();
   if (S.timer) {
     clearInterval(S.timer); S.timer = null;
-    play.textContent = '▶ Пуск';
+    play.innerHTML = SIM_ICON.play + 'Пуск';
     document.getElementById('simSkip').disabled = true;
     st.textContent = 'Пауза.';
     st.classList.remove('active');
@@ -967,7 +968,7 @@ function simFastForward() {
   st.classList.add('active');
   const nxt = document.getElementById('simNext');
   nxt.disabled = false;
-  nxt.textContent = '🔄 Новый сезон';
+  nxt.innerHTML = SIM_ICON.refresh + 'Новый сезон';
   simRender();
 }
 
@@ -1187,6 +1188,12 @@ function relegRun(){
   S = SIMS[simDiv];
   refreshAll();
   simNewRound();
+
+  // новый сезон уже начался — результаты прошлых стыков больше не актуальны
+  const out = $('#relegOut');
+  if(out) out.innerHTML = '';
+  relegPrevReady = false;
+  relegRefresh();
 }
 $('#relegBtn').onclick = relegRun;
 
@@ -1197,8 +1204,13 @@ function toggleView(){
 }
 function fillVSel(){
   if(!$('#vHome')) return;
-  fillSelect($('#vHome'));
-  fillSelect($('#vAway'));
+  fillSelect($('#vHome'), { def: 0 });
+  fillSelect($('#vAway'), { def: 1 });
+  // разные команды по умолчанию: иначе первый же матч будет сам с собой
+  if($('#vHome').value === $('#vAway').value && DB.teams.length > 1){
+    const next = (+$('#vAway').value + 1) % DB.teams.length;
+    $('#vAway').value = String(next === +$('#vHome').value ? (next + 1) % DB.teams.length : next);
+  }
 }
 function renderMetrics(){
   const el = $('#vMetrics'); if(!el || typeof validationMetrics !== 'function') return;
@@ -1559,7 +1571,9 @@ let roundNum = null;
 let FIXTURES = [];
 let FIXTURES_AT = null;
 let FIXTURES_OFF = false;
+let FIXTURES_FAILS = 0;       // подряд идущие ошибки загрузки календаря
 let roundTouched = false;
+let roundStatusFilter = 'all'; // all | live | finished | upcoming
 
 let PLAYERS_ROWS = [];
 let PLAYER_STATS = [];
@@ -1650,6 +1664,8 @@ function renderClubs(){
           </div>
         </div>
         <span class="club-chevron">состав</span>
+        <button type="button" class="club-fav${isFav(t.name) ? ' on' : ''}" data-fav="${esc(t.name)}"
+          aria-pressed="${isFav(t.name)}" title="В избранное" aria-label="В избранное">★</button>
       </div>
       <div class="club-agg">
         <div><b data-edit data-team="${esc(t.name)}" data-field="xgf">${num('xgf', t.xgf).toFixed(2)}</b><span>xG за</span></div>
@@ -1668,7 +1684,7 @@ function renderClubs(){
 
   box.querySelectorAll('.club-card').forEach(card => {
     const toggle = (ev) => {
-      if(ev && ev.target && ev.target.closest('input, [data-edit]')) return;
+      if(ev && ev.target && ev.target.closest('input, [data-edit], .club-fav')) return;
       const collapsed = card.classList.toggle('collapsed');
       card.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     };
@@ -1679,6 +1695,15 @@ function renderClubs(){
   });
   box.querySelectorAll('[data-edit]').forEach(el => {
     el.addEventListener('dblclick', (ev) => { ev.stopPropagation(); startClubEdit(el); });
+  });
+  box.querySelectorAll('.club-fav').forEach(btn => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleFav(btn.dataset.fav);
+      const on = isFav(btn.dataset.fav);
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
   });
 }
 
@@ -1693,6 +1718,7 @@ function startClubEdit(el){
   inp.focus(); inp.select();
 
   let done = false;
+  let recalc = false;
   const commit = () => {
     if(done) return;
     done = true;
@@ -1711,11 +1737,14 @@ function startClubEdit(el){
       if(numeric || field === 'coach' || field === 'formation'){
         const t = DB.teams.find(x => x.name === el.dataset.team);
         if(t) t[field] = val;
+        // xG, состав и тренер влияют на λ — вероятности нужно пересчитать
+        if(field === 'xgf' || field === 'xga'){ DB.probs = null; recalc = true; }
         saveDB();
       }
     }
     saveClubOverlay(o);
     renderClubs();
+    if(recalc) refreshAll();
   };
 
   inp.addEventListener('keydown', e => {
@@ -1799,8 +1828,10 @@ async function loadFixtures(){
     }
     FIXTURES = rows;
     FIXTURES_AT = rows.length ? new Date() : null;
+    FIXTURES_FAILS = 0;
   }catch(e){
-    // сеть подвела — оставляем прошлые данные и повторим позже
+    // сеть или сервер подвели — оставляем прошлые данные и повторим позже
+    FIXTURES_FAILS++;
   }
   return FIXTURES;
 }
@@ -1906,7 +1937,9 @@ function renderRound(){
   const legacy = HISTORY.filter(m => +m.round === roundNum && inDiv(m.home) && inDiv(m.away) && !fxKeys.has(pairKey(m.home, m.away)));
 
   let hits = 0, exact = 0, played = 0;
-  const cards = [];
+  const items = [];           // карточки вместе со статусом — для фильтра
+  let liveCount = 0, soonCount = 0;
+  let expSum = 0, expN = 0, factSum = 0, factN = 0;
 
   fx.forEach(f => {
     const hi = roundTeamIdx(f.home), ai = roundTeamIdx(f.away);
@@ -1914,6 +1947,7 @@ function renderRound(){
     const done = f.status === 'finished' && Number.isFinite(+f.gh) && Number.isFinite(+f.ga);
     const live = f.status === 'live';
     const {lh, la} = lambdas(hi, ai);
+    expSum += lh + la; expN++;
     const p = matchProbs(lh, la);
     const probs = [p.pw, p.pd, p.pl];
     const exp = likelyScore(lh, la);
@@ -1926,15 +1960,21 @@ function renderRound(){
       exactHit = exp.gh === +f.gh && exp.ga === +f.ga;
       if(exactHit) exact++;
       played++;
+      factSum += (+f.gh) + (+f.ga); factN++;
       badge = `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`;
     } else if(live){
+      liveCount++;
       badge = '<span class="rm-res live">идёт</span>';
     } else {
+      soonCount++;
       const time = f.kickoff_at ? new Date(f.kickoff_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
       badge = `<span class="rm-res soon">${esc(time)}</span>`;
     }
     const score = ((done || live) && Number.isFinite(+f.gh) && Number.isFinite(+f.ga)) ? `${f.gh}:${f.ga}` : '—';
-    cards.push(roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum));
+    items.push({
+      status: done ? 'finished' : (live ? 'live' : 'upcoming'),
+      html: roundCard(hi, ai, f.home, f.away, score, probs, exp, badge, exactHit, roundNum)
+    });
   });
 
   legacy.forEach(m => {
@@ -1951,21 +1991,38 @@ function renderRound(){
     const exactHit = exp.gh === m.gh && exp.ga === m.ga;
     if(exactHit) exact++;
     played++;
-    cards.push(roundCard(hi, ai, m.home, m.away, `${m.gh}:${m.ga}`, probs, exp,
-      `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`, exactHit, roundNum));
+    factSum += (+m.gh) + (+m.ga); factN++;
+    items.push({
+      status: 'finished',
+      html: roundCard(hi, ai, m.home, m.away, `${m.gh}:${m.ga}`, probs, exp,
+        `<span class="rm-res ${hit ? 'ok' : 'bad'}">${hit ? '✓' : '✗'}</span>`, exactHit, roundNum)
+    });
   });
 
   const acc = played ? Math.round(hits / played * 100) : 0;
+  const total = items.length;
+  const expAvg = expN ? expSum / expN : 0;
+  const factAvg = factN ? factSum / factN : 0;
   const stamp = FIXTURES_AT
     ? `<span class="round-live">онлайн · задержка до 10 мин · обновлено ${FIXTURES_AT.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>`
+    : '<span class="round-src">расписание календаря недоступно · карточки собраны по истории матчей</span>';
+  const totals = expN
+    ? `<span>Тотал: ожид. <b>${expAvg.toFixed(2)}</b>${factN ? ' · факт <b>' + factAvg.toFixed(2) + '</b>' : ''}</span>`
     : '';
   if($('#roundSummary')) $('#roundSummary').innerHTML =
-    `<span>Тур <b>${roundNum}</b></span><span>Матчей <b>${cards.length}</b></span>` +
+    `<span>Тур <b>${roundNum}</b></span><span>Матчей <b>${total}</b></span>` +
+    `<span>Сыграно <b>${played}</b>${liveCount ? ' · идёт <b>' + liveCount + '</b>' : ''} · впереди <b>${soonCount}</b></span>` +
     `<span>Исход угадан <b>${hits}</b> (${acc}%)</span>` +
-    `<span>Счёт точно <b>${exact}</b></span>` + stamp;
+    `<span>Счёт точно <b>${exact}</b></span>` + totals + stamp;
 
+  const visible = roundStatusFilter === 'all' ? items : items.filter(x => x.status === roundStatusFilter);
   listEl.className = 'rm-grid';
-  listEl.innerHTML = cards.join('');
+  if(!visible.length){
+    const names = { live: 'идущих', finished: 'завершённых', upcoming: 'предстоящих' };
+    listEl.innerHTML = `<p class="note">В туре ${roundNum} нет ${names[roundStatusFilter] || 'подходящих'} матчей.</p>`;
+  } else {
+    listEl.innerHTML = visible.map(x => x.html).join('');
+  }
   listEl.querySelectorAll('.rm-card').forEach(el => {
     el.addEventListener('click', () => openMatchCard(el));
     el.addEventListener('keydown', e => {
@@ -1976,6 +2033,14 @@ function renderRound(){
   const i = rounds.indexOf(roundNum);
   if($('#roundPrev')) $('#roundPrev').disabled = i <= 0;
   if($('#roundNext')) $('#roundNext').disabled = i >= rounds.length - 1;
+
+  const nowRound = currentRound(roundDiv, rounds);
+  const nowBtn = $('#roundNow');
+  if(nowBtn){
+    const show = roundTouched && nowRound !== null && nowRound !== roundNum;
+    nowBtn.hidden = !show;
+    if(show) nowBtn.textContent = 'К туру ' + nowRound;
+  }
 }
 
 function openMatchCard(el){
@@ -2052,6 +2117,33 @@ if($('#roundLeague')){
 if($('#roundSel')) $('#roundSel').addEventListener('change', e => { roundNum = +e.target.value; roundTouched = true; renderRound(); });
 if($('#roundPrev')) $('#roundPrev').addEventListener('click', () => stepRound(-1));
 if($('#roundNext')) $('#roundNext').addEventListener('click', () => stepRound(1));
+
+// фильтр статуса: перерисовывается только список, сводка остаётся по всему туру
+if($('#roundFilter')){
+  document.querySelectorAll('#roundFilter [data-status]').forEach(b => {
+    b.addEventListener('click', () => {
+      roundStatusFilter = b.dataset.status;
+      document.querySelectorAll('#roundFilter [data-status]').forEach(x => x.classList.toggle('active', x === b));
+      renderRound();
+    });
+  });
+}
+if($('#roundNow')) $('#roundNow').addEventListener('click', () => {
+  roundTouched = false;
+  roundNum = null;
+  renderRound();
+});
+
+// стрелки листают туры, если фокус не в поле ввода
+document.addEventListener('keydown', e => {
+  if(e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if(document.querySelector('.tab.active')?.id !== 'tab-round') return;
+  const t = e.target;
+  if(t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  e.preventDefault();
+  stepRound(e.key === 'ArrowLeft' ? -1 : 1);
+});
+
 if($('#toRounds')) $('#toRounds').addEventListener('click', () => activateTab('tab-round'));
 if($('#scorersLeague')) $('#scorersLeague').addEventListener('change', () => renderScorers());
 renderScorers();
@@ -2060,13 +2152,19 @@ if(typeof remoteConfigured === 'function' && remoteConfigured()){
   loadTeamLogos();
   loadPlayersIntoDB();
   loadFixtures().then(() => {
+    renderRoundWidget();
     if(document.querySelector('.tab.active')?.id === 'tab-round') renderRound();
   });
+  let fxTick = 0;
   setInterval(async () => {
     if(FIXTURES_OFF) return;
     if(document.querySelector('.tab.active')?.id !== 'tab-round') return;
+    fxTick++;
+    // при серии ошибок опрашиваем реже, чтобы не долбить сервер, но связь восстанавливаем сами
+    if(FIXTURES_FAILS >= 3 && fxTick % 3 !== 0) return;
     await loadFixtures();
     renderRound();
+    renderHomeWidgets();
   }, 60000);
 }
 function bindValidation(){
@@ -2080,6 +2178,7 @@ function bindValidation(){
     if(!(gaRaw !== '' && Number.isInteger(ga) && ga >= 0 && ga <= 20)){ alert('Голы гостей: целое число от 0 до 20.'); return; }
     if(!(rRaw !== '' && Number.isInteger(r) && r >= 1)){ alert('Укажите тур — целое число от 1.'); return; }
     const res = addHistoryMatch(DB.teams[h].name, DB.teams[a].name, gh, ga, r);
+    DB.probs = null;   // история участвует в динамической силе — вероятности устарели
     saveHistory(); renderMetrics(); renderHistory();
     if(res && res.ok === false) alert(res.msg || 'Матч не добавлен.');
   };
@@ -2094,10 +2193,11 @@ function bindValidation(){
     if(res.dupSkipped) parts.push('дублей пропущено: ' + res.dupSkipped);
     if(res.bad) parts.push('строк с ошибкой: ' + res.bad);
     alert('Импорт CSV — ' + parts.join(', ') + '. Всего матчей: ' + res.total + '.');
+    DB.probs = null;
     renderMetrics(); renderHistory();
   };
   if($('#vClear')) $('#vClear').onclick = () => {
-    if(confirm('Очистить всю историю матчей?')){ clearHistory(); saveHistory(); renderMetrics(); renderHistory(); }
+    if(confirm('Очистить всю историю матчей?')){ clearHistory(); DB.probs = null; saveHistory(); renderMetrics(); renderHistory(); }
   };
   if($('#vPredsClear')) $('#vPredsClear').onclick = () => {
     if(confirm('Очистить сохранённые прогнозы?')){ clearPredictions(); renderPredictions(); }
@@ -2113,11 +2213,163 @@ function bindValidation(){
     out.innerHTML = line(res.rpl, 'РПЛ') + line(res.fnl, 'ФНЛ');
     if(res.ok){ saveDB(); refreshAll(); }
   };
-  if($('#useDyn')) $('#useDyn').onchange = e => { USE_DYNAMIC = e.target.checked; refreshAll(); };
-  if($('#useSquad')) $('#useSquad').onchange = e => { USE_SQUAD = e.target.checked; refreshAll(); };
+  if($('#useDyn')) $('#useDyn').onchange = e => { USE_DYNAMIC = e.target.checked; DB.probs = null; refreshAll(); };
+  if($('#useSquad')) $('#useSquad').onchange = e => { USE_SQUAD = e.target.checked; DB.probs = null; refreshAll(); };
 }
 bindValidation(); fillVSel(); toggleView(); renderMetrics(); renderHistory(); bindAdmin(); fillAdminSelects();
 renderAccount(); refreshAdminRole();
+
+/* ================== ИЗБРАННЫЕ КЛУБЫ ================== */
+const FAV_KEY = 'rpl_fav_clubs';
+
+function favList(){
+  try{
+    const raw = JSON.parse(localStorage.getItem(FAV_KEY));
+    if(!Array.isArray(raw)) return [];
+    return raw.filter(n => typeof n === 'string' && DB.teams.some(t => t.name === n));
+  }catch(e){ return []; }
+}
+function saveFav(list){
+  try{ localStorage.setItem(FAV_KEY, JSON.stringify([...new Set(list)])); }catch(e){}
+}
+function isFav(name){ return favList().includes(name); }
+function toggleFav(name){
+  const list = favList();
+  const i = list.indexOf(name);
+  if(i >= 0) list.splice(i, 1); else list.push(name);
+  saveFav(list);
+  renderFavBlock();
+}
+
+// ближайший матч из фикстур, иначе последний результат из фикстур или истории
+function favMatchInfo(name){
+  const fx = (typeof FIXTURES !== 'undefined' && Array.isArray(FIXTURES)) ? FIXTURES : [];
+  const mine = fx.filter(f => f && (f.home === name || f.away === name));
+  const now = Date.now();
+  const upcoming = mine
+    .filter(f => f.status !== 'finished' && Number.isFinite(new Date(f.kickoff_at).getTime()) && new Date(f.kickoff_at).getTime() >= now)
+    .sort((a, b) => new Date(a.kickoff_at) - new Date(b.kickoff_at));
+  if(upcoming.length){
+    const f = upcoming[0];
+    const d = new Date(f.kickoff_at);
+    const dd = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+    return 'Ближайший: ' + f.home + ' — ' + f.away + ' · ' + dd;
+  }
+  const lastFx = mine
+    .filter(f => f.status === 'finished' && Number.isFinite(+f.gh))
+    .sort((a, b) => new Date(b.kickoff_at) - new Date(a.kickoff_at))[0];
+  if(lastFx){
+    const own = lastFx.home === name ? lastFx.gh : lastFx.ga;
+    const opp = lastFx.home === name ? lastFx.ga : lastFx.gh;
+    const rival = lastFx.home === name ? lastFx.away : lastFx.home;
+    return 'Последний: ' + own + ':' + opp + ' · ' + rival;
+  }
+  const lastHist = HISTORY
+    .filter(m => m && (m.home === name || m.away === name))
+    .sort((a, b) => (+b.round || 0) - (+a.round || 0))[0];
+  if(lastHist){
+    const own = lastHist.home === name ? lastHist.gh : lastHist.ga;
+    const opp = lastHist.home === name ? lastHist.ga : lastHist.gh;
+    const rival = lastHist.home === name ? lastHist.away : lastHist.home;
+    return 'Последний: ' + own + ':' + opp + ' · ' + rival;
+  }
+  return 'Матчей пока нет';
+}
+
+function favChip(name){
+  const t = DB.teams.find(x => x.name === name);
+  if(!t) return '';
+  const div = t.div === 'fnl' ? 'fnl' : 'rpl';
+  const label = div === 'fnl' ? 'ФНЛ' : 'РПЛ';
+  let place = 0, pts = 0;
+  const p = DB.probs && DB.probs[div];
+  if(p && Array.isArray(p.summary)){
+    const order = p.summary.map((s, i) => ({ i, name: s.name, season: s.season }))
+      .sort((a, b) => b.season - a.season);
+    const k = order.findIndex(x => x.name === name);
+    if(k >= 0){ place = k + 1; pts = Math.round(order[k].season); }
+  }
+  return `<button type="button" class="fav-chip" data-fav-open="${esc(name)}" title="Открыть матч в калькуляторе">
+      <b>${esc(name)}</b>
+      <span class="fav-meta">${label}${place ? ' · прогноз ' + place + '-е место, ' + pts + ' очк.' : ''}</span>
+      <span class="fav-next">${esc(favMatchInfo(name))}</span>
+    </button>`;
+}
+
+function renderFavBlock(){
+  const box = $('#favList'), card = $('#favCard');
+  if(!box || !card) return;
+  const list = favList();
+  card.hidden = !list.length;
+  box.innerHTML = list.map(favChip).join('');
+}
+
+function openCalc(homeName, awayName){
+  const hi = DB.teams.findIndex(t => t.name === homeName);
+  if(hi < 0) return;
+  let ai = awayName ? DB.teams.findIndex(t => t.name === awayName) : -1;
+  if(ai < 0 || ai === hi) ai = DB.teams.findIndex((t, i) => i !== hi);
+  activateTab('tab-calc');
+  const sh = $('#calcHome'), sa = $('#calcAway');
+  if(!sh || !sa) return;
+  sh.value = String(hi);
+  sa.value = String(ai);
+  calcRun();
+}
+
+function renderRoundWidget(){
+  const box = $('#roundWidget'), card = $('#roundCard');
+  if(!box || !card) return;
+  const fx = (typeof FIXTURES !== 'undefined' && Array.isArray(FIXTURES)) ? FIXTURES : [];
+  if(!fx.length){ card.hidden = true; return; }
+  let html = '';
+  [['rpl', 'РПЛ'], ['fnl', 'ФНЛ']].forEach(([div, label]) => {
+    const rounds = roundSet(div);
+    const r = currentRound(div, rounds);
+    if(!r) return;
+    const ms = fx.filter(f => f && f.league_code === div && +f.round === r);
+    if(!ms.length) return;
+    const live = ms.filter(f => f.status === 'live').length;
+    const done = ms.filter(f => f.status === 'finished').length;
+    const soon = ms.length - live - done;
+    const quick = ms.filter(f => f.status !== 'finished').slice(0, 2).map(f =>
+      `<button type="button" class="btn alt" data-home-team="${esc(f.home)}" data-away-team="${esc(f.away)}">${esc(f.home)} — ${esc(f.away)}</button>`
+    ).join('');
+    html += `<div class="round-block">
+        <div class="round-head">
+          <b>${label} · тур ${r}</b>
+          <span class="round-counts">${live ? 'live ' + live + ' · ' : ''}${done} сыграно · ${soon} впереди</span>
+        </div>
+        <div class="round-actions">
+          ${quick || '<span class="note">Тур завершён</span>'}
+          <button type="button" class="btn" data-go-round="1">Перейти к туру</button>
+        </div>
+      </div>`;
+  });
+  box.innerHTML = html;
+  card.hidden = !html;
+}
+
+function renderHomeWidgets(){
+  renderFavBlock();
+  renderRoundWidget();
+}
+
+function bindHomeWidgets(){
+  const favs = $('#favList');
+  if(favs) favs.addEventListener('click', e => {
+    const chip = e.target.closest('[data-fav-open]');
+    if(chip) openCalc(chip.dataset.favOpen, null);
+  });
+  const rw = $('#roundWidget');
+  if(rw) rw.addEventListener('click', e => {
+    const go = e.target.closest('[data-go-round]');
+    if(go){ activateTab('tab-round'); return; }
+    const m = e.target.closest('[data-home-team]');
+    if(m) openCalc(m.dataset.homeTeam, m.dataset.awayTeam);
+  });
+}
+bindHomeWidgets();
 
 /* ================== СВОРАЧИВАНИЕ КАРТОЧЕК ================== */
 const collapseAllBtn = document.getElementById('collapseAllBtn');
@@ -2177,7 +2429,8 @@ function refreshAll(){
   fillH2H();
   renderH2H();
   syncH2HFromCalc();
-  computeProbs(); saveDB(); renderProbs();
+  renderProbs();   // вероятности берутся из кэша DB.probs и пересчитываются только при изменениях
+  renderHomeWidgets();
 fillVSel(); toggleView(); renderMetrics(); renderHistory(); renderCalibNow(); renderPredictions(); fillAdminSelects();
 }
 refreshAll();

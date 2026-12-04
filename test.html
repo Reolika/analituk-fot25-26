@@ -58,10 +58,12 @@
       && S.standings['Б'].pts===0 && S.standings['Б'].l===1);
   ok('finalize: 2 атака против 1 пропущенных', S.standings['А'].gf===2 && S.standings['А'].ga===1);
 
-  // 6. simPoissonGoals в диапазоне [0,5]
-  let inRange = true;
-  for (let i=0;i<500;i++){ const g = simPoissonGoals(1.3); if(g<0||g>5) inRange=false; }
-  ok('simPoissonGoals: голы в [0,5]', inRange);
+  // 6. simPoissonGoals повторяет распределение модели: диапазон [0, MAXG], среднее ≈ λ
+  let inRange = true, goalSum = 0, goalN = 4000;
+  for (let i=0;i<goalN;i++){ const g = simPoissonGoals(1.3); if(g<0||g>MAXG) inRange=false; goalSum += g; }
+  ok('simPoissonGoals: голы в [0,MAXG]', inRange);
+  const goalMean = goalSum / goalN;
+  ok('simPoissonGoals: среднее близко к λ', Math.abs(goalMean - 1.3) < 0.12, 'среднее ' + goalMean.toFixed(2));
 
   // 7. applyLeagueShift в обе стороны
   const t = {xgf:1.0, xga:1.0};

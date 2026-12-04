@@ -122,11 +122,11 @@ function simShuffle(arr) {
 }
 
 function simPoissonGoals(lam) {
-  const MEAN = 1.30;
-  const L0 = Math.min(Math.max(lam, 0.05), 6.0);
-  const L = MEAN + (L0 - MEAN) * 0.75;
+  // то же распределение, что и в matchProbs(): без сжатия к среднему и с тем же
+  // потолком MAXG, иначе живая симуляция расходится с расчётными вероятностями
+  const L = Math.min(Math.max(lam, 0.01), MAXG);
   let k = 0, p = Math.exp(-L), s = p, r = Math.random();
-  while (r > s && k < 5) { k++; p *= L / k; s += p; }
+  while (r > s && k < MAXG) { k++; p *= L / k; s += p; }
   return k;
 }
 

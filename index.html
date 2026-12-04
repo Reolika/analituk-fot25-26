@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Аналитика футбола России </title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%230e7a37'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffffff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css?v=35">
+  <link rel="stylesheet" href="styles.css?v=38">
 
 </head>
 <body>
@@ -85,12 +85,19 @@
 
 <datalist id="forms"></datalist>
 
-  <!-- ВКЛАДКА 1: КАЛЬКУЛЯТОР -->
   <!-- ВКЛАДКА 0: ОБЗОР (главный экран) -->
   <section class="tab active" id="tab-home">
     <div class="card">
       <h2 class="accent">Добро пожаловать</h2>
       <p class="note">Аналитика РПЛ и ФНЛ на модели Пуассона. Выберите раздел: посчитайте прогноз матча, изучите команды, проиграйте сезон или следите за реальными турами с онлайн-результатами. Всё можно открыть и из меню по логотипу.</p>
+    </div>
+    <div class="card" id="roundCard" hidden>
+      <h2 class="accent">Текущий тур</h2>
+      <div id="roundWidget" class="round-widget"></div>
+    </div>
+    <div class="card" id="favCard" hidden>
+      <h2 class="accent">Избранные клубы</h2>
+      <div id="favList" class="fav-list"></div>
     </div>
     <div class="home-grid">
       <div class="home-card" data-go="tab-calc">
@@ -126,6 +133,7 @@
     </div>
   </section>
 
+  <!-- ВКЛАДКА 1: КАЛЬКУЛЯТОР -->
   <section class="tab" id="tab-calc">
     <div class="card">
       <h2 class="accent">Калькулятор исхода матча</h2>
@@ -270,7 +278,7 @@
 </section>
 <!-- END SIMULATION SECTION -->
 
-<!-- ВКЛАДКА: ТУРЫ -->
+<!-- ВКЛАДКА 4: ТУРЫ -->
 <section class="tab" id="tab-round">
   <div class="card">
     <h2 class="accent">Туры</h2>
@@ -287,10 +295,18 @@
       </div>
     </div>
     <div class="round-sum" id="roundSummary"></div>
+    <div class="round-filters" id="roundFilter" role="group" aria-label="Фильтр матчей тура">
+      <button type="button" data-status="all" class="active">Все</button>
+      <button type="button" data-status="live">Идут</button>
+      <button type="button" data-status="finished">Завершены</button>
+      <button type="button" data-status="upcoming">Предстоящие</button>
+      <button type="button" class="round-now" id="roundNow" hidden>К текущему туру</button>
+    </div>
     <div id="roundList"></div>
   </div>
 </section>
 
+<!-- ВКЛАДКА 5: ВАЛИДАЦИЯ -->
 <section class="tab" id="tab-val">
   <div class="card">
     <h2 class="accent">Валидация модели по истории матчей</h2>
@@ -362,7 +378,7 @@
         <div><label>Коэффициент гостей</label><input id="sAway" type="number" step="0.01" min="0.5" max="1"></div>
         <div><label>Коррекция низких счетов (ρ)</label><input id="sDC" type="number" step="0.01" min="-0.25" max="0.15"></div>
       </div>
-      <p class="note">Домашний коэффициент умножает λ хозяев, коэффициент гостей — λ гостевой команды. Значения применяются к обеим лигам; точную подгонку по лигам делает калибровка выше.</p>
+      <p class="note">Домашний коэффициент умножает λ хозяев, коэффициент гостей — λ гостевой команды. Значения применяются к обеим лигам и заменяют раздельную калибровку — текущие параметры каждой лиги показаны в разделе валидации.</p>
     </div>
     <div class="card">
       <h2>Экспорт / импорт базы</h2>
@@ -372,7 +388,7 @@
     </div>
   </section>
 
-  <!-- ВКЛАДКА 7: АДМИНКА -->
+  <!-- ВКЛАДКА 6: АДМИНКА -->
   <section class="tab" id="tab-admin">
     <div class="card">
       <h2 class="accent">Админка общей базы</h2>
@@ -420,12 +436,12 @@
 </main>
 
 <script src="data.js?v=26"></script>
-<script src="model.js?v=25"></script>
+<script src="model.js?v=26"></script>
 <script src="history.js?v=25"></script>
 <script src="players.js?v=25"></script>
 <script src="squads.js?v=3"></script>
 <script src="config.js?v=25"></script>
-<script src="db-remote.js?v=33"></script>
-<script src="app.js?v=36"></script>
+<script src="db-remote.js?v=34"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>
