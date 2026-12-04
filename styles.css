@@ -614,7 +614,7 @@ html[data-theme="light"] .rm-exp.exact{background:rgba(22,163,74,.16);color:#0e7
 [data-edit]:hover{border-color:var(--line)}
 .club-cell-input{width:46px;font:inherit;text-align:center;border:1px solid var(--accent);border-radius:6px;background:var(--surface);color:inherit}
 
-.club-logo{width:36px;height:36px;object-fit:contain;background:#fff;border-radius:9px;padding:3px;flex:0 0 auto}
+.club-logo{width:44px;height:44px;object-fit:contain;flex:0 0 auto}
 .club-card{cursor:pointer}
 .club-card .club-roster-wrap{display:block}
 .club-card.collapsed .club-roster-wrap{display:none}
