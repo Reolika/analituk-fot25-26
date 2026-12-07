@@ -26,22 +26,30 @@ create table if not exists public.sync_queue (
 );
 
 alter table public.sync_queue enable row level security;
+alter table public.sync_queue add column if not exists team text;
 grant all on public.sync_queue to service_role;
 grant usage, select on sequence public.sync_queue_id_seq to service_role;
 
+-- Очередь разбирается по необработанным строкам: частичный индекс дешевле полного.
+create index if not exists sync_queue_unprocessed_idx
+  on public.sync_queue (id) where processed_at is null;
+
 -- 1. Постановка запроса в очередь
-create or replace function public.championat_enqueue(p_mode text, p_league text, p_url text)
+create or replace function public.championat_enqueue(p_mode text, p_league text, p_url text, p_team text default null)
 returns bigint
 language plpgsql
 security definer
 set search_path = public, net
 as $fn$
 declare
-  v_id bigint;
+  v_request bigint;
+  v_row bigint;
 begin
-  v_id := net.http_get(url := p_url, timeout_milliseconds := 30000);
-  insert into public.sync_queue (request_id, mode, league, url) values (v_id, p_mode, p_league, p_url);
-  return v_id;
+  v_request := net.http_get(url := p_url, timeout_milliseconds := 30000);
+  insert into public.sync_queue (request_id, mode, league, url, team)
+  values (v_request, p_mode, p_league, p_url, p_team)
+  returning id into v_row;
+  return v_row;
 end $fn$;
 
 create or replace function public.championat_fetch_live()
@@ -230,7 +238,7 @@ begin
 
       v_gh := null;
       v_ga := null;
-      if v_status = 'finished' then
+      if v_status in ('finished', 'live') then
         v_result := coalesce(v_match ->> 'result', '');
         v_m := regexp_match(v_result, '(\d+)\s*:\s*(\d+)');
         if v_m is not null then
@@ -272,13 +280,14 @@ declare
   v_count int;
 begin
   with src as (
-    select distinct home, away, round, gh, ga
+    select distinct on (home, away, round) home, away, round, gh, ga
       from public.fixtures
      where provider = 'championat'
        and status = 'finished'
        and round is not null
        and gh is not null
        and ga is not null
+     order by home, away, round, updated_at desc nulls last
   ), upserted as (
     insert into public.matches (home, away, round, gh, ga)
     select home, away, round, gh, ga from src
@@ -305,7 +314,12 @@ declare
   v_scored int := 0;
   v_parsed int := 0;
 begin
-  for q in select * from public.sync_queue where processed_at is null order by id loop
+  for q in select * from public.sync_queue
+            where processed_at is null
+            order by id
+            limit 20
+            for update skip locked
+  loop
     select x.status_code, x.content, x.error_msg into r
       from net._http_response x
      where x.id = q.request_id;
@@ -329,6 +343,8 @@ begin
 
       if q.mode = 'live' then
         v_rows := public.championat_parse_live(r.content::jsonb);
+      elsif q.mode = 'players' then
+        v_rows := public.championat_parse_players(r.content, coalesce(q.team, ''));
       else
         v_rows := public.championat_parse_calendar(r.content, q.league, 2026);
       end if;
@@ -352,8 +368,10 @@ begin
       (now(), now(), 'championat', true, v_parsed, v_fixtures, v_fixtures, v_scored, 0);
   end if;
 
-  -- старые записи очереди не нужны
-  delete from public.sync_queue where created_at < now() - interval '2 days';
+  -- старые обработанные записи очереди не нужны; необработанные не трогаем
+  delete from public.sync_queue
+   where created_at < now() - interval '2 days'
+     and processed_at is not null;
 
   return jsonb_build_object('parsed', v_parsed, 'fixtures', v_fixtures, 'scored', v_scored);
 end $fn$;
@@ -390,3 +408,13 @@ select cron.schedule('sync-championat-fetch-full', '15 4,19 * * *', $cron$ selec
 select cron.schedule('sync-championat-process', '*/2 * * * *', $cron$ select public.championat_process_queue(); $cron$);
 
 select jobname, schedule, active from cron.job order by jobname;
+
+-- Индексы под фактические запросы админки и планировщика.
+do $$ begin
+  if to_regclass('public.fixtures') is not null then
+    execute 'create index if not exists fixtures_finished_idx on public.fixtures (provider, status) where status = ''finished''';
+  end if;
+  if to_regclass('public.sync_log') is not null then
+    execute 'create index if not exists sync_log_started_idx on public.sync_log (started_at desc)';
+  end if;
+end $$;

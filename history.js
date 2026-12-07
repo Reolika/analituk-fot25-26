@@ -28,7 +28,8 @@ let LINKED_TO_ACCOUNT = false;
 let __cloudPushBusy = false;
 
 function saveHistory(){
-  localStorage.setItem(HIST_KEY, JSON.stringify(HISTORY));
+  try{ localStorage.setItem(HIST_KEY, JSON.stringify(HISTORY)); }
+  catch(e){ console.warn('Аналитика РПЛ: не удалось сохранить историю в localStorage.', e); }
   queueCloudPush();
 }
 function queueCloudPush(){
@@ -130,29 +131,65 @@ function validationMetrics(){
     .map(b => ({ round:b.round, n:b.n, acc:b.hits/b.n, logLoss:b.ll/b.n }))
     .sort((a,b) => a.round - b.round);
 
-  return { n, skipped, acc, cal, conf, logLoss, brier, reliability, rounds };
+  return { n, skipped, acc, cal, conf, logLoss, brier, reliability, rounds, inSample: true };
 }
 
 /* ---------- ИМПОРТ CSV ----------
    Строки вида:  home,away,gh,ga[,round]  или  home;away;gh;ga[;round].
-   Тур опционален: если не указан, матч не считаем дублем по номеру тура.
-   Заголовок первой строки пропускается, если он не парсится как матч. */
+   Кавычки поддерживаются ("Спартак, Кострома"). Тур опционален: если не указан,
+   матч не считаем дублем по номеру тура. Заголовок первой строки пропускается,
+   если он не парсится как матч. */
+function csvDelimiter(line){
+  const counts = { ',':0, ';':0, '\t':0 };
+  let quoted = false;
+  for(const ch of line){
+    if(ch === '"') quoted = !quoted;
+    else if(!quoted && ch in counts) counts[ch]++;
+  }
+  let best = ',';
+  for(const d of [';', '\t', ',']) if(counts[d] > counts[best]) best = d;
+  return best;
+}
+function parseCsvLine(line){
+  const delim = csvDelimiter(line);
+  const out = [];
+  let cur = '', quoted = false;
+  for(let i = 0; i < line.length; i++){
+    const ch = line[i];
+    if(quoted){
+      if(ch === '"'){
+        if(line[i + 1] === '"'){ cur += '"'; i++; }
+        else quoted = false;
+      } else cur += ch;
+    } else if(ch === '"'){ quoted = true; }
+    else if(ch === delim){ out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out.map(s => s.trim());
+}
 function importHistoryCSV(text){
   const map = {}; DB.teams.forEach((t,i)=> map[normName(t.name)] = i);
   const lines = String(text||'').split('\n').map(s=>s.trim()).filter(Boolean);
   let added = 0, bad = 0, dupSkipped = 0;
-  lines.forEach((line, idx) => {
-    const parts = line.split(/[;,]/).map(s=>s.trim());
-    if(parts.length < 4) return;
+  lines.forEach(line => {
+    const parts = parseCsvLine(line);
+    if(parts.length < 4) { bad++; return; }
     const [home, away, ghStr, gaStr, roundStr] = parts;
+    if(!home || !away || normName(home) === normName(away)) { bad++; return; }
+    if(!/^\d+$/.test(ghStr) || !/^\d+$/.test(gaStr)) { bad++; return; }
     const gh = Number(ghStr), ga = Number(gaStr);
-    // первая строка — часто заголовок (колонки не числа) — пропускаем
-    if(!Number.isFinite(gh) || !Number.isFinite(ga)) { bad++; return; }
+    if(gh < 0 || gh > 20 || ga < 0 || ga > 20) { bad++; return; }
     if(map[normName(home)] === undefined || map[normName(away)] === undefined){ bad++; return; }
-    const round = roundStr !== undefined && roundStr !== '' ? Number(roundStr) : undefined;
+    let round;
+    if(roundStr !== undefined && roundStr !== ''){
+      if(!/^\d+$/.test(roundStr)) { bad++; return; }
+      round = Number(roundStr);
+      if(round < 1 || round > 100) { bad++; return; }
+    }
     if(isDuplicate(home, away, round)){ dupSkipped++; return; }
     const m = { home, away, gh, ga };
-    if(round !== undefined && Number.isFinite(round)) m.round = round;
+    if(round !== undefined) m.round = round;
     HISTORY.push(m);
     added++;
   });
@@ -195,7 +232,11 @@ function loadPredictions(){
   }catch(e){ console.warn('Аналитика РПЛ: не удалось прочитать прогнозы.', e); }
   return [];
 }
-function savePredictions(){ localStorage.setItem(PRED_KEY, JSON.stringify(PREDICTIONS)); queueCloudPush(); }
+function savePredictions(){
+  try{ localStorage.setItem(PRED_KEY, JSON.stringify(PREDICTIONS)); }
+  catch(e){ console.warn('Аналитика РПЛ: не удалось сохранить прогнозы в localStorage.', e); }
+  queueCloudPush();
+}
 let PREDICTIONS = loadPredictions();
 
 function addPrediction(home, away, probs, lh, la){
@@ -312,21 +353,53 @@ function calibrateParams(){
    Принцип: атака команды = её голы, нормированные на оборону соперников; оборона — наоборот.
    Поправочные коэффициенты дом/гость выводятся из той же истории. */
 
-const DYN_WINDOW = 5;       // последние 5 матчей команды
-let USE_DYNAMIC = false;    // переключатель: статичные xG (по умолчанию) или динамика
-
-// голы/строение из истории по конкретной команде
-function histMatchesFor(teamName, windowLen){
-  const nm = normName(teamName);
-  return HISTORY.filter(m => normName(m.home)===nm || normName(m.away)===nm).slice(-(windowLen||DYN_WINDOW));
+const DYN_WINDOW = 12;      // последние 12 матчей команды (оптимум по бэктесту базы)
+const USE_ADV_KEY = 'rpl2627_use_advanced';
+// Продвинутая модель: включает и форму по истории (USE_DYNAMIC), и силу состава (USE_SQUAD).
+// Единый флаг — пользователь видит один переключатель; выключил — статичные xG из базы.
+let USE_ADV = true;
+let USE_DYNAMIC = true;     // сила по последним матчам (часть продвинутой модели)
+USE_SQUAD = true;           // коррекция λ по силе состава (объявлена в model.js, включена продвинутой моделью)
+// восстановить выбор пользователя (если однажды выключил продвинутую модель)
+try{
+  const v = localStorage.getItem(USE_ADV_KEY);
+  if(v !== null) USE_ADV = v === '1';
+  USE_DYNAMIC = USE_ADV;
+  USE_SQUAD = USE_ADV;
+}catch(e){ /* квоту/приватный режим игнорируем */ }
+function setUseAdv(on){
+  USE_ADV = !!on;
+  USE_DYNAMIC = USE_ADV;
+  USE_SQUAD = USE_ADV;
+  try{ localStorage.setItem(USE_ADV_KEY, USE_ADV ? '1' : '0'); }catch(e){}
 }
 
-// грубые коэффициенты: насколько в среднем забивают/пропускают дома vs гостей
-function dynHomeFactors(){
+// голы/строение из истории по конкретной команде.
+// Сортируем копию по дате (если есть) и туру: порядок загрузки из CSV/облака
+// не должен влиять на то, какие матчи считаются «последними».
+function histMatchesFor(teamName, windowLen){
+  const nm = normName(teamName);
+  const all = HISTORY.filter(m => normName(m.home)===nm || normName(m.away)===nm);
+  const ordered = all.slice().sort((a, b) => {
+    const da = a.match_date ? Date.parse(a.match_date) : NaN;
+    const db = b.match_date ? Date.parse(b.match_date) : NaN;
+    if(Number.isFinite(da) && Number.isFinite(db) && da !== db) return da - db;
+    const ra = Number.isFinite(+a.round) ? +a.round : 0;
+    const rb = Number.isFinite(+b.round) ? +b.round : 0;
+    return ra - rb;
+  });
+  return ordered.slice(-(windowLen||DYN_WINDOW));
+}
+
+// грубые коэффициенты: насколько в среднем забивают/пропускают дома vs гостей.
+// Считаем в рамках дивизиона, чтобы матчи РПЛ и ФНЛ не смешивались.
+function dynHomeFactors(div){
   let home=0, away=0, n=0;
   const map = {}; DB.teams.forEach((t,i)=> map[normName(t.name)] = i);
   HISTORY.forEach(m => {
-    if(map[normName(m.home)]===undefined || map[normName(m.away)]===undefined) return;
+    const hi = map[normName(m.home)], ai = map[normName(m.away)];
+    if(hi === undefined || ai === undefined) return;
+    if(div && (divOf(DB.teams[hi]) !== div || divOf(DB.teams[ai]) !== div)) return;
     home += m.gh; away += m.ga; n++;
   });
   const avg = (home+away)/(2*n);
@@ -347,7 +420,7 @@ function dynStrength(teamIdx, isHome, windowLen){
     ga += Math.max(0, iAmHome ? m.ga : m.gh);
     n++;
   });
-  const f = dynHomeFactors();
+  const f = dynHomeFactors(divOf(t));
   const gfPer = (gf/n) * (isHome ? f.homeGF : 1/f.homeGF);
   const gaPer = (ga/n) * (isHome ? 1/f.homeGF : 1);
   return { atk: gfPer, def: gaPer, n };
@@ -357,9 +430,66 @@ function dynStrength(teamIdx, isHome, windowLen){
 function dynXg(teamIdx, isHome, windowLen){
   if(USE_DYNAMIC){
     const s = dynStrength(teamIdx, isHome, windowLen);
-    if(s && s.n >= 1) return s;
+    if(s && s.n >= 4) return s;   // 1–3 матчей мало: выборка шумная, остаёмся на статике
   }
   return null;   // статика обрабатывается в lambdas
+}
+
+/* ================== ЧЕСТНЫЙ БЭКТЕСТ МОДЕЛЕЙ ==================
+   Сравнивает модели так, как пользователь видит их в деле: для каждого матча
+   прогноз считается ТОЛЬКО по уже сыгранным матчам (по турам раньше или тем же
+   по числу тура ранее добавленным), без «подглядывания» в будущее. Так цифры
+   соответствуют реальному качеству модели на новых матчах, а не по всей истории. */
+function backtestModelVariant(dyn, squad){
+  const map = {};
+  DB.teams.forEach((t,i)=> map[normName(t.name)] = i);
+
+  // хронологический порядок: по дате, затем по туру, затем по внутреннему порядку
+  const ordered = HISTORY.slice().sort((a, b) => {
+    const da = a.match_date ? Date.parse(a.match_date) : NaN;
+    const db = b.match_date ? Date.parse(b.match_date) : NaN;
+    if(Number.isFinite(da) && Number.isFinite(db) && da !== db) return da - db;
+    const ra = Number.isFinite(+a.round) ? +a.round : Infinity;
+    const rb = Number.isFinite(+b.round) ? +b.round : Infinity;
+    return (ra - rb);
+  });
+
+  // сохраняем исходное состояние, чтобы восстановить после расчёта
+  const savedHist = HISTORY;
+  const savedDyn = typeof USE_DYNAMIC !== 'undefined' ? USE_DYNAMIC : false;
+  const savedSquad = typeof USE_SQUAD !== 'undefined' ? USE_SQUAD : false;
+  USE_DYNAMIC = !!dyn; USE_SQUAD = !!squad;
+
+  const rows = []; let skipped = 0;
+  let past = [];
+  ordered.forEach(m => {
+    const hi = map[normName(m.home)], ai = map[normName(m.away)];
+    if(hi === undefined || ai === undefined || hi === ai){ skipped++; return; }
+    // временно ограничиваем историю прошлыми матчами этого прогноза
+    HISTORY = past;
+    let p = null;
+    try{ p = predictHome(hi, ai); }catch(e){ p = null; }
+    HISTORY = savedHist;
+    if(p){
+      rows.push({ fact: factOutcome(+m.gh, +m.ga), outcome: p.outcome, probs: p.probs,
+        round: Number.isFinite(+m.round) ? +m.round : null });
+    }
+    past.push(m);
+  });
+
+  // восстановление (важно даже при исключении)
+  HISTORY = savedHist;
+  USE_DYNAMIC = savedDyn; USE_SQUAD = savedSquad;
+
+  const n = rows.length;
+  if(!n) return { n:0, skipped };
+  const acc = rows.filter(r => r.outcome === r.fact).length / n;
+  const logLoss = -rows.reduce((s,r) => s + Math.log(Math.max(1e-9, r.probs[r.fact])), 0) / n;
+  const brier = rows.reduce((s,r) => {
+    const y=[0,0,0]; y[r.fact]=1;
+    return s + (r.probs[0]-y[0])**2 + (r.probs[1]-y[1])**2 + (r.probs[2]-y[2])**2;
+  }, 0) / n;
+  return { n, acc, logLoss, brier, skipped };
 }
 
 /* ================== ПРИВЯЗКА К АККАУНТУ (облако-как-источник) ==================
@@ -376,7 +506,8 @@ function dynXg(teamIdx, isHome, windowLen){
 // подготовить файл личных матчей для облака (без общих shared-записей)
 function myPersonalHistory(){
   return HISTORY.filter(m => m && !m.shared).map(m => ({
-    home: m.home, away: m.away, gh: +m.gh, ga: +m.ga, round: +m.round
+    home: m.home, away: m.away, gh: +m.gh, ga: +m.ga,
+    round: Number.isFinite(+m.round) && +m.round >= 1 ? Math.round(+m.round) : 1
   }));
 }
 
@@ -414,8 +545,8 @@ async function syncMyPredictionsToCloud(){
   try{
     const cloud = await remoteLoadMyPredictions();
     const byKey = {};
-    cloud.forEach(p => byKey[remotePredKey(p.home, p.away)] = { home:p.home, away:p.away, probs:[+p.probs[0], +p.probs[1], +p.probs[2]], lh:+p.lh, la:+p.la });
-    PREDICTIONS.forEach(p => byKey[remotePredKey(p.home, p.away)] = { home:p.home, away:p.away, probs:[+p.probs[0], +p.probs[1], +p.probs[2]], lh:+p.lh, la:+p.la });
+    cloud.forEach(p => byKey[remotePredKey(p.home, p.away)] = { home:p.home, away:p.away, probs:[+p.probs[0], +p.probs[1], +p.probs[2]], lh:(p.lh==null?null:+p.lh), la:(p.la==null?null:+p.la) });
+    PREDICTIONS.forEach(p => byKey[remotePredKey(p.home, p.away)] = { home:p.home, away:p.away, probs:[+p.probs[0], +p.probs[1], +p.probs[2]], lh:(p.lh==null?null:+p.lh), la:(p.la==null?null:+p.la) });
     const merged = Object.values(byKey);
     await remoteReplaceMyPredictions(merged);
     // перечитать облако как источник правды
@@ -467,7 +598,8 @@ async function pushDirtyToCloud(){
     if(typeof remoteSignedIn === 'function' && remoteSignedIn()){
       const h = await remoteReplaceMyHistory(myPersonalHistory());
       const p = await remoteReplaceMyPredictions(PREDICTIONS.map(x => ({
-        home:x.home, away:x.away, probs:[+x.probs[0], +x.probs[1], +x.probs[2]], lh:+x.lh, la:+x.la
+        home:x.home, away:x.away, probs:[+x.probs[0], +x.probs[1], +x.probs[2]],
+        lh:(x.lh==null?null:+x.lh), la:(x.la==null?null:+x.la)
       })));
       void h; void p;
       __cloudRetry = 0;

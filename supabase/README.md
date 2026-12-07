@@ -7,20 +7,31 @@
 
 1. Создайте проект на [supabase.com](https://supabase.com) (бесплатный тариф подходит).
 2. Откройте **SQL Editor** и выполните файл `supabase/schema.sql`.
-   Перед запуском замените `you@example.com` на свой email.
+   Внизу файла замените `you@example.com` на свой email — uid подставится из `auth.users`.
 3. В разделе **Authentication → Providers** включите провайдер **Email**.
-   Для простоты отключите **Confirm email** — иначе после регистрации нужно
-   подтверждать почту по ссылке из письма.
+   **Оставьте включённым Confirm email**: без подтверждения адрес можно занять
+   и получить права администратора. Сначала зарегистрируйтесь и подтвердите почту.
 4. Зарегистрируйтесь на сайте: кнопка «Войти» в шапке → вкладка «Регистрация».
    Аккаунт создаётся самостоятельно, права администратора им не выдаются.
-5. В **SQL Editor** добавьте свой email в администраторы:
+5. В **SQL Editor** добавьте себя в администраторы (uid берётся из `auth.users`):
 
    ```sql
-   insert into public.admins(email) values ('you@example.com')
-   on conflict (email) do nothing;
+   insert into public.admins(uid, email)
+   select id, email from auth.users where lower(email) = lower('you@example.com')
+   on conflict (uid) do nothing;
    ```
 
-   После повторного входа (или обновления страницы) в выдвижном меню появится «Админка».
+   Если аккаунт был создан до миграции, сначала заполните uid у старых строк:
+
+   ```sql
+   update public.admins a
+      set uid = u.id
+     from auth.users u
+    where a.uid is null and a.email is not null and lower(u.email) = lower(a.email);
+   ```
+
+   После повторного входа (или обновления страницы) в выдвижном меню появится «Админка». Права
+   проверяются по `auth.uid()`, а не по email: подменить адрес в токене недостаточно.
 6. В **Project Settings → API** скопируйте:
    - **Project URL** (вида `https://xxxx.supabase.co`);
    - **anon public** ключ.
@@ -60,3 +71,37 @@
 - Нажать на логотип → в меню войти под админским email → появится пункт «Админка».
 - Добавить матч → он появится в списке и в общей истории.
 - Открыть сайт в другом браузере (без входа) → матч виден, кнопки удаления нет.
+
+## Проверка защиты (RLS)
+
+Перед публикацией и после изменений схемы выполните `supabase/security_check.sql` в SQL Editor.
+Скрипт только читает каталог и отвечает на четыре вопроса:
+
+1. есть ли таблицы в `public` без включённого RLS (в норме — пусто);
+2. какие политики где висят;
+3. привязаны ли `user_history` и `user_predictions` к `auth.uid()`;
+4. есть ли у `matches` политика записи, проверяющая `public.admins`.
+
+Внизу файла лежат готовые `alter table ... enable row level security` и `create policy`
+для личных таблиц и админской записи в `matches` — их раскомментируют по одному.
+
+Важно: ключ `service_role` обходит RLS. Он используется только планировщиком внутри Supabase
+(`pg_net`/`pg_cron`) и не должен попадать в `config.js` или браузер — там только publishable/anon.
+
+## Обновление существующего проекта
+
+Если база уже развёрнута, повторно выполните (файлы идемпотентны):
+
+1. `schema.sql` — добавит `admins.uid`, переведёт политики на `auth.uid()`;
+2. `schema_accounts.sql` — создаст RPC `replace_my_history` и `replace_my_predictions`;
+3. `schema_championat_sync.sql` — добавит `sync_queue.team`, обработку `players`,
+   `skip locked` и индексы;
+4. `schema_players.sql` — исправит дедупликацию и защитит заявки от стирания при битом ответе.
+
+После шага 1 обязательно заполните `uid` у администраторов (запрос в шаге 5 выше), иначе
+админка перестанет открываться: политика теперь проверяет `auth.uid()`.
+
+Edge-функция `functions/sync-matches` больше не принимает запросы без секрета:
+задайте `SYNC_SECRET` в **Edge Functions → Secrets** и передавайте его в заголовке
+`x-sync-secret`. Если функция не развёрнута, этот шаг можно пропустить — синхронизация
+идёт через `pg_cron`/`pg_net` и секрет не требует.

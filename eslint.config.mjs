@@ -17,6 +17,7 @@ const browserGlobals = {
   atob: 'readonly',
   btoa: 'readonly',
   URL: 'readonly',
+  AbortController: 'readonly',
   location: 'readonly',
   Event: 'readonly'
 };
@@ -34,6 +35,7 @@ const projectGlobals = [
   'savePredictions', 'queueCloudPush', 'pushDirtyToCloud', 'addHistoryMatch', 'clearHistory',
   'addPrediction', 'clearPredictions', 'evaluatePredictions', 'importHistoryCSV',
   'validationMetrics', 'calibrateParams', 'linkAccountOnSignIn', 'unlinkAccount',
+  'setUseAdv', 'USE_ADV', 'backtestModelVariant',
   'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'REMOTE', 'remoteConfigured', 'remoteUserEmail',
   'remoteHeaders', 'remoteSignIn', 'remoteSignUp', 'remoteSignOut', 'remoteIsAdmin',
   'remoteLoadMatches', 'remoteAddMatch', 'remoteAddMatches', 'remoteDeleteMatch',

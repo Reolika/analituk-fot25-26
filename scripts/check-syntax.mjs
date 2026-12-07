@@ -10,7 +10,9 @@ function walk(dir, out = []) {
     if (skip.has(name)) continue;
     const full = join(dir, name);
     if (statSync(full).isDirectory()) walk(full, out);
-    else if (extname(full) === '.js') out.push(full);
+    // .js — браузерные файлы, .mjs — скрипты и тесты. .ts проверяет tsc/deno,
+    // node --check его не понимает, поэтому он сюда не входит.
+    else if (extname(full) === '.js' || extname(full) === '.mjs') out.push(full);
   }
   return out;
 }

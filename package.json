@@ -6,7 +6,8 @@
   "scripts": {
     "lint": "eslint .",
     "syntax": "node scripts/check-syntax.mjs",
-    "test": "node scripts/check-syntax.mjs && eslint .",
+    "test": "node scripts/check-syntax.mjs && eslint . && node tests/run-model-tests.mjs",
+    "model-test": "node tests/run-model-tests.mjs",
     "serve": "node scripts/serve.mjs"
   },
   "devDependencies": {

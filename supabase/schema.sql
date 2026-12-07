@@ -21,10 +21,20 @@ drop policy if exists "matches_read_all" on public.matches;
 create policy "matches_read_all" on public.matches
   for select using (true);
 
--- 2. Список администраторов (менять может только service_role из панели Supabase)
+-- 2. Список администраторов (менять может только service_role из панели Supabase).
+--    Права определяются по auth.uid(), а не по email: адрес можно подменить/занять.
 create table if not exists public.admins (
-  email text primary key
+  uid uuid primary key references auth.users(id) on delete cascade,
+  email text
 );
+-- Совместимость со старой схемой, где ключом был email.
+alter table public.admins add column if not exists uid uuid;
+alter table public.admins add column if not exists email text;
+create unique index if not exists admins_uid_key on public.admins(uid) where uid is not null;
+update public.admins a
+   set uid = u.id
+  from auth.users u
+ where a.uid is null and a.email is not null and lower(u.email) = lower(a.email);
 
 alter table public.admins enable row level security;
 
@@ -34,15 +44,15 @@ drop policy if exists "admins_read_self" on public.admins;
 create policy "admins_read_self" on public.admins
   for select
   to authenticated
-  using (email = (auth.jwt() ->> 'email'));
+  using (uid = auth.uid());
 
 -- 3. Запись/удаление матчей — только админам из списка
 drop policy if exists "matches_write_admin" on public.matches;
 create policy "matches_write_admin" on public.matches
   for all
   to authenticated
-  using (exists (select 1 from public.admins a where a.email = (auth.jwt() ->> 'email')))
-  with check (exists (select 1 from public.admins a where a.email = (auth.jwt() ->> 'email')));
+  using (exists (select 1 from public.admins a where a.uid = auth.uid()))
+  with check (exists (select 1 from public.admins a where a.uid = auth.uid()));
 
 -- 4. Права для ролей API (без них PostgREST отвечает 401)
 grant usage on schema public to anon, authenticated;
@@ -51,6 +61,8 @@ grant insert, update, delete on public.matches to authenticated;
 grant select on public.admins to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
--- 5. Добавьте себя админом
-insert into public.admins(email) values ('you@example.com')
-on conflict (email) do nothing;
+-- 5. Добавьте себя админом: uid берётся из auth.users по email.
+--    Сначала зарегистрируйтесь на сайте, затем выполните:
+insert into public.admins(uid, email)
+select id, email from auth.users where lower(email) = lower('you@example.com')
+on conflict (uid) do nothing;

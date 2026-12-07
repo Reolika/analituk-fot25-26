@@ -1,10 +1,13 @@
 // Пересборка заявок: дубли (игрок в двух клубах) разрешаются по матчам игрока.
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 const U = 'https://aehvmcpszveuathludyl.supabase.co/rest/v1/';
 const K = 'sb_publishable_S80yFrrAjgZeql8VxgTWMg_GLTCBNoD';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36';
-const DATA = 'C:/Users/Admin/Desktop/сайты прототипы/scripts/squads-championat.json';
+const DATA = join(HERE, 'squads-championat.json');
 
 const squads = JSON.parse(readFileSync(DATA, 'utf8'));
 const CH = { // наше имя -> как клуб подписан на Championat
@@ -89,4 +92,9 @@ const res = await fetch(U + 'rpc/replace_players', {
   headers: { apikey: K, Authorization: 'Bearer ' + K, 'Content-Type': 'application/json' },
   body: JSON.stringify({ p: rows })
 });
-console.log('запись:', res.status, (await res.text()).slice(0, 120));
+const resText = await res.text();
+console.log('запись:', res.status, resText.slice(0, 120));
+if(!res.ok){
+  console.error('RPC replace_players завершилась ошибкой — заявки не обновлены.');
+  process.exit(1);
+}

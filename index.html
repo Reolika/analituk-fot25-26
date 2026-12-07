@@ -195,7 +195,7 @@
       <label>Тактика</label>
       <textarea id="tTactic" placeholder="Например: владение, высокий прессинг, атака по краям"></textarea>
       <label>Основной состав (по строкам)</label>
-      <textarea id="tLineup" style="min-height:180px" placeholder="1. Вратарь — Фамилия&#10;2. Защитник — Фамилия&#10;..."></textarea>
+      <textarea id="tLineup" style="min-height:180px" placeholder="Вр: Иванов&#10;Защ: Петров, Сидоров, Кузнецов, Смирнов&#10;ПЗ: Орлов, Соколов, Морозов, Волков&#10;Нап: Зайцев, Лебедев"></textarea>
       <button class="btn" id="saveTeamBtn">Сохранить команду</button>
       <button class="btn alt" id="resetBtn">Сбросить к исходным</button>
     </div>
@@ -340,7 +340,7 @@
 
   <div class="card">
     <h2>Сравнение моделей</h2>
-    <p class="note">Одни и те же матчи проверяются четырьмя вариантами: базовая модель, динамический xG по форме, сила состава и обе функции вместе. Меньше log-loss и Brier — лучше.</p>
+    <p class="note">Одни и те же матчи проверяются четырьмя вариантами: базовая модель, динамический xG по форме, сила состава и обе функции вместе (это и есть «Продвинутая модель»). Прогноз на каждый матч считается только по уже сыгранным матчам — без «подглядывания» в будущее, поэтому цифры отражают реальное качество модели на новых матчах. Меньше log-loss и Brier — лучше.</p>
     <div id="modelCompare"></div>
   </div>
 
@@ -366,10 +366,9 @@
 
     <div class="card">
       <h2>Функции модели</h2>
-      <p class="note">Дополнительные расчёты, влияющие на прогноз. По умолчанию выключены — модель считает по статичным xG из базы.</p>
+      <p class="note">Продвинутая модель — основной режим расчёта. Учитывает силу по последним матчам (форма) и силу состава из заявки. Выключите, чтобы вернуться к расчёту по статичным xG из базы.</p>
       <div class="toggle-row">
-        <label class="toggle"><input type="checkbox" id="useDyn"><span>Динамический xG по форме<small>Сила по последним 5 матчам, с учётом дом/гость и соперника</small></span></label>
-        <label class="toggle"><input type="checkbox" id="useSquad"><span>Учитывать силу состава<small>Коррекция λ по рейтингам игроков из заявки</small></span></label>
+        <label class="toggle"><input type="checkbox" id="useAdv"><span>Продвинутая модель<small>Форма по последним 12 матчам + сила состава</small></span></label>
       </div>
     </div>
     <div class="card">
@@ -438,11 +437,11 @@
 
 <script src="data.js?v=26"></script>
 <script src="model.js?v=27"></script>
-<script src="history.js?v=26"></script>
-<script src="players.js?v=25"></script>
+<script src="history.js?v=29"></script>
+<script src="players.js?v=26"></script>
 <script src="squads.js?v=3"></script>
 <script src="config.js?v=25"></script>
-<script src="db-remote.js?v=36"></script>
-<script src="app.js?v=48"></script>
+<script src="db-remote.js?v=38"></script>
+<script src="app.js?v=52"></script>
 </body>
 </html>

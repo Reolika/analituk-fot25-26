@@ -104,11 +104,15 @@ begin
     v_count := v_count + 1;
   end loop;
 
-  -- игроки, ушедшие из клуба, из заявки исчезают
-  delete from public.players
-   where team = p_team
-     and season = 2026
-     and updated_at < v_started;
+  -- Игроки, ушедшие из клуба, из заявки исчезают. Но если распознано слишком мало
+  -- строк (сменилась вёрстка источника), заявку не трогаем: иначе один битый ответ
+  -- стирает весь состав.
+  if v_count >= 5 then
+    delete from public.players
+     where team = p_team
+       and season = 2026
+       and updated_at < v_started;
+  end if;
 
   return v_count;
 end $fn$;
@@ -140,9 +144,9 @@ begin
         case when t.provider_team_id < 280000 then 'russiapl' else 'russia1d' end,
         case when t.provider_team_id < 280000 then 7096 else 7122 end,
         t.provider_team_id
-      )
+      ),
+      t.team_name
     );
-    update public.sync_queue set team = t.team_name where id = v_id;
     v_count := v_count + 1;
   end loop;
   return v_count;
@@ -169,6 +173,25 @@ select count(*) as players, count(distinct team) as teams from public.players;
 -- Логотипы клубов
 alter table public.team_aliases add column if not exists logo_url text;
 
--- Чистка дублей: игрок остаётся в клубе, где у него есть номер
-create or replace function public.championat_dedupe_players() returns int language plpgsql security definer set search_path = public as $fn$ declare v_count int; begin with ranked as (select id, row_number() over (partition by source_id order by (num is not null) desc, updated_at desc, team) rn from public.players where source_id is not null) delete from public.players p using ranked r where p.id = r.id and r.rn ; get diagnostics v_count = row_count; return v_count; end $fn$;
+-- Чистка дублей: игрок остаётся в клубе, где у него есть номер.
+-- Колонки source_id в таблице нет, поэтому группируем по имени и сезону.
+create or replace function public.championat_dedupe_players() returns int
+language plpgsql security definer set search_path = public as $fn$
+declare v_count int;
+begin
+  with ranked as (
+    select id, row_number() over (
+             partition by lower(name), season
+             order by (num is not null) desc, updated_at desc, team
+           ) rn
+      from public.players
+  )
+  delete from public.players p
+   using ranked r
+   where p.id = r.id and r.rn > 1;
+  get diagnostics v_count = row_count;
+  return v_count;
+end $fn$;
+
+revoke all on function public.championat_dedupe_players() from public, anon, authenticated;
 

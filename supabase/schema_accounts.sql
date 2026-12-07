@@ -17,9 +17,13 @@ create table if not exists public.user_history (
   ts timestamptz not null default now()
 );
 
--- Одна пара команд + тур у одного пользователя — единственный
-alter table public.user_history
-  add constraint user_history_unique unique (user_id, home, away, round);
+-- Одна пара команд + тур у одного пользователя — единственный.
+-- DO-блок делает повторный запуск файла безопасным.
+do $$ begin
+  alter table public.user_history
+    add constraint user_history_unique unique (user_id, home, away, round);
+exception when duplicate_object or duplicate_table then null;
+end $$;
 
 alter table public.user_history enable row level security;
 
@@ -43,8 +47,11 @@ create table if not exists public.user_predictions (
 );
 
 -- У одного пользователя на пару команд — один прогноз (последний перезаписывает)
-alter table public.user_predictions
-  add constraint user_predictions_unique unique (user_id, home, away);
+do $$ begin
+  alter table public.user_predictions
+    add constraint user_predictions_unique unique (user_id, home, away);
+exception when duplicate_object or duplicate_table then null;
+end $$;
 
 alter table public.user_predictions enable row level security;
 
@@ -59,3 +66,71 @@ grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.user_history to authenticated;
 grant select, insert, update, delete on public.user_predictions to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
+
+-- 4. Атомарная замена личных данных: DELETE + INSERT в одной транзакции.
+--    Клиент вызывает эти функции через PostgREST, поэтому половина операции
+--    не может «застрять» при обрыве сети или параллельной вкладке.
+create or replace function public.replace_my_history(items jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  delete from public.user_history where user_id = v_uid;
+  insert into public.user_history (home, away, gh, ga, round)
+  select t.home, t.away, t.gh, t.ga,
+         greatest(1, least(100, coalesce(t.round, 1)))
+    from (
+      select left(x->>'home', 60) as home,
+             left(x->>'away', 60) as away,
+             case when coalesce(x->>'gh', '') ~ '^\d+$' then (x->>'gh')::int end as gh,
+             case when coalesce(x->>'ga', '') ~ '^\d+$' then (x->>'ga')::int end as ga,
+             case when coalesce(x->>'round', '') ~ '^\d+$' then (x->>'round')::int end as round
+        from jsonb_array_elements(coalesce(items, '[]'::jsonb)) x
+    ) t
+   where t.home is not null and t.home <> ''
+     and t.away is not null and t.away <> ''
+     and t.home <> t.away
+     and t.gh between 0 and 20
+     and t.ga between 0 and 20;
+end;
+$fn$;
+
+create or replace function public.replace_my_predictions(items jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $fn$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  delete from public.user_predictions where user_id = v_uid;
+  insert into public.user_predictions (home, away, probs, lh, la)
+  select t.home, t.away, t.probs, t.lh, t.la
+    from (
+      select left(x->>'home', 60) as home,
+             left(x->>'away', 60) as away,
+             case when jsonb_typeof(x->'probs') = 'array'
+                  then case when jsonb_array_length(x->'probs') = 3
+                            then x->'probs' end
+             end as probs,
+             case when coalesce(x->>'lh', '') ~ '^-?\d+(\.\d+)?$' then (x->>'lh')::numeric end as lh,
+             case when coalesce(x->>'la', '') ~ '^-?\d+(\.\d+)?$' then (x->>'la')::numeric end as la
+        from jsonb_array_elements(coalesce(items, '[]'::jsonb)) x
+    ) t
+   where t.home is not null and t.home <> ''
+     and t.away is not null and t.away <> ''
+     and t.probs is not null;
+end;
+$fn$;
+
+revoke all on function public.replace_my_history(jsonb) from public, anon;
+revoke all on function public.replace_my_predictions(jsonb) from public, anon;
+grant execute on function public.replace_my_history(jsonb) to authenticated;
+grant execute on function public.replace_my_predictions(jsonb) to authenticated;

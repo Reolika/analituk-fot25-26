@@ -9,6 +9,13 @@ const REMOTE = {
   session: null
 };
 const REMOTE_SESSION_KEY = 'rpl2627_supabase_session';
+const REMOTE_TIMEOUT_MS = 12000;
+// fetch с таймаутом: зависший запрос не должен держать интерфейс в ожидании.
+function remoteFetch(url, init){
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), REMOTE_TIMEOUT_MS);
+  return fetch(url, Object.assign({}, init, { signal: ctrl.signal })).finally(() => clearTimeout(timer));
+}
 
 function remoteConfigured(){ return !!(REMOTE.url && REMOTE.key); }
 
@@ -41,25 +48,32 @@ function remoteAccessExpired(){
   const exp = Number.isFinite(+s.expires_at) && +s.expires_at ? +s.expires_at : remoteTokenExp(s.access_token);
   return !exp || (Date.now() / 1000) > exp - 30;
 }
-// access_token живёт час; без обновления по refresh_token все запросы получают 401
+// access_token живёт час; без обновления по refresh_token все запросы получают 401.
+// Обновление single-flight: параллельные запросы ждут один и тот же запрос,
+// иначе второй вызов уходит со уже ротированным refresh_token и падает.
+let __refreshPromise = null;
 async function remoteRefreshSession(){
+  if(__refreshPromise) return __refreshPromise;
   const s = REMOTE.session;
   if(!remoteConfigured() || !s || !s.refresh_token) return false;
-  try{
-    const res = await fetch(REMOTE.url + '/auth/v1/token?grant_type=refresh_token', {
-      method: 'POST',
-      headers: { 'apikey': REMOTE.key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: s.refresh_token })
-    });
-    const data = await res.json().catch(() => ({}));
-    if(!res.ok || !data.access_token) return false;
-    const next = Object.assign({}, s, data);
-    if(!next.user && s.user) next.user = s.user;
-    remoteSaveSession(next);
-    return true;
-  }catch(e){
-    return false;
-  }
+  __refreshPromise = (async () => {
+    try{
+      const res = await remoteFetch(REMOTE.url + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { 'apikey': REMOTE.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: s.refresh_token })
+      });
+      const data = await res.json().catch(() => ({}));
+      if(!res.ok || !data.access_token) return false;
+      const next = Object.assign({}, s, data);
+      if(!next.user && s.user) next.user = s.user;
+      remoteSaveSession(next);
+      return true;
+    }catch(e){
+      return false;
+    }
+  })().finally(() => { __refreshPromise = null; });
+  return __refreshPromise;
 }
 // сессия больше не годится: чистим её и возвращаем интерфейс в гостевой режим.
 // keepData — для истёкшего refresh_token: локальные данные остаются у пользователя
@@ -79,11 +93,11 @@ function remoteDropSession(opts){
 // Авторизованный запрос: обновляет истёкший токен и один раз повторяет запрос при 401.
 // build() возвращает параметры fetch, поэтому заголовки собираются заново — уже с новым токеном.
 async function remoteAuthFetch(url, build){
-  if(!REMOTE.session) return fetch(url, build());
+  if(!REMOTE.session) return remoteFetch(url, build());
   if(remoteAccessExpired()) await remoteRefreshSession();
-  let res = await fetch(url, build());
+  let res = await remoteFetch(url, build());
   if(res.status === 401 && REMOTE.session && REMOTE.session.refresh_token){
-    if(await remoteRefreshSession()) res = await fetch(url, build());
+    if(await remoteRefreshSession()) res = await remoteFetch(url, build());
   }
   // 401 после попытки обновить токен: сессия истекла. Данные не стираем —
   // иначе сетевой сбой или протухший refresh_token уничтожили бы локальную работу.
@@ -101,7 +115,7 @@ function remoteHeaders(withAuth){
 
 async function remoteSignIn(email, password){
   if(!remoteConfigured()) throw new Error('Бэкенд не настроен');
-  const res = await fetch(REMOTE.url + '/auth/v1/token?grant_type=password', {
+  const res = await remoteFetch(REMOTE.url + '/auth/v1/token?grant_type=password', {
     method: 'POST',
     headers: { 'apikey': REMOTE.key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password })
@@ -114,7 +128,7 @@ async function remoteSignIn(email, password){
 
 async function remoteSignUp(email, password){
   if(!remoteConfigured()) throw new Error('Бэкенд не настроен');
-  const res = await fetch(REMOTE.url + '/auth/v1/signup', {
+  const res = await remoteFetch(REMOTE.url + '/auth/v1/signup', {
     method: 'POST',
     headers: { 'apikey': REMOTE.key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password })
@@ -132,15 +146,25 @@ async function remoteSignUp(email, password){
 }
 
 async function remoteSignOut(){
+  const s = REMOTE.session;
+  if(s && s.access_token && remoteConfigured()){
+    try{
+      // Отзываем refresh_token на сервере: локальная очистка не делает токен недействительным.
+      await remoteFetch(REMOTE.url + '/auth/v1/logout', {
+        method: 'POST',
+        headers: { 'apikey': REMOTE.key, 'Authorization': 'Bearer ' + s.access_token }
+      });
+    }catch(e){ /* офлайн — всё равно выходим локально */ }
+  }
   remoteSaveSession(null);
 }
 
 async function remoteIsAdmin(){
   if(!remoteConfigured() || !REMOTE.session) return false;
-  const email = remoteUserEmail();
-  if(!email) return false;
+  // RLS отдаёт вошедшему только его строку в admins (по uid или email в старой схеме),
+  // поэтому достаточно проверить, что строка вообще есть.
   const res = await remoteAuthFetch(
-    REMOTE.url + '/rest/v1/admins?select=email&email=eq.' + encodeURIComponent(email),
+    REMOTE.url + '/rest/v1/admins?select=email&limit=1',
     () => ({ headers: remoteHeaders(true) })
   );
   if(!res.ok) return false;
@@ -150,8 +174,8 @@ async function remoteIsAdmin(){
 
 async function remoteLoadMatches(){
   if(!remoteConfigured()) throw new Error('Бэкенд не настроен');
-  const res = await fetch(
-    REMOTE.url + '/rest/v1/matches?select=id,home,away,gh,ga,round&order=created_at.asc',
+  const res = await remoteFetch(
+    REMOTE.url + '/rest/v1/matches?select=id,home,away,gh,ga,round,xgf,xga,league,match_date&order=created_at.asc',
     { headers: remoteHeaders(false) }
   );
   if(!res.ok) throw new Error('Чтение не удалось: ' + res.status);
@@ -162,7 +186,7 @@ async function remoteLoadMatches(){
 // чтобы сайт продолжал работать на данных matches.
 async function remoteLoadFixtures(){
   if(!remoteConfigured()) return [];
-  const res = await fetch(
+  const res = await remoteFetch(
     REMOTE.url + '/rest/v1/fixtures?select=external_id,league_code,season,round,kickoff_at,status,minute,home,away,gh,ga,updated_at' +
       '&order=kickoff_at.asc&limit=2000',
     { headers: remoteHeaders(false) }
@@ -182,7 +206,7 @@ async function remoteLoadFixtures(){
     const page = 500;
     const all = [];
     for(let offset = 0; offset < 4000; offset += page){
-      const res = await fetch(
+      const res = await remoteFetch(
         REMOTE.url + '/rest/v1/players?select=team,short_name,name,pos,num,born,updated_at' +
           '&order=team,num&limit=' + page + '&offset=' + offset,
         { headers: remoteHeaders(false), cache: 'no-store' }
@@ -199,7 +223,7 @@ async function remoteLoadFixtures(){
   // Логотипы клубов: справочник team_aliases.
   async function remoteLoadLogos(){
     if(!remoteConfigured()) return [];
-    const res = await fetch(
+    const res = await remoteFetch(
       REMOTE.url + '/rest/v1/team_aliases?select=team_name,logo_url&provider=eq.championat&logo_url=not.is.null',
       { headers: remoteHeaders(false), cache: 'no-store' }
     );
@@ -211,7 +235,7 @@ async function remoteLoadFixtures(){
   // Бомбардиры сезона: голы, передачи, матчи из таблицы player_stats.
   async function remoteLoadScorers(){
     if(!remoteConfigured()) return [];
-    const res = await fetch(
+    const res = await remoteFetch(
       REMOTE.url + '/rest/v1/player_stats?select=name,team,goals,assists,apps,minutes' +
         '&order=goals.desc,assists.desc&limit=400',
       { headers: remoteHeaders(false), cache: 'no-store' }
@@ -291,20 +315,42 @@ async function remoteMergeMatches(){
   if(!remoteConfigured()) return { ok:false, reason:'not-configured' };
   try{
     const rows = await remoteLoadMatches();
-    let added = 0;
+    let added = 0, updated = 0;
     rows.forEach(r => {
       if(!r || !r.home || !r.away) return;
-      if(isDuplicate(r.home, r.away, r.round)) return;
+      const xgf = Number.isFinite(+r.xgf) ? +r.xgf : null;
+      const xga = Number.isFinite(+r.xga) ? +r.xga : null;
+      const league = r.league || null;
+      const match_date = r.match_date || null;
+      // существующий матч — обновляем только аналитические поля, не трогая ручной ввод
+      const k = matchKey(r.home, r.away, r.round);
+      const ex = HISTORY.find(m => matchKey(m.home, m.away, m.round) === k);
+      if(ex){
+        const hadXg = Number.isFinite(+ex.xgf) && Number.isFinite(+ex.xga);
+        const hasXg = xgf !== null && xga !== null;
+        let ch = false;
+        // обновляем xG: если у матча появились реальные значения на сервере
+        if(hasXg && (!hadXg || +ex.xgf !== xgf || +ex.xga !== xga)){
+          ex.xgf = xgf; ex.xga = xga; ch = true;
+        }
+        if(ex.league !== league){ ex.league = league; ch = true; }
+        if(ex.match_date !== match_date){ ex.match_date = match_date; ch = true; }
+        if(ex.remoteId !== r.id){ ex.remoteId = r.id; }
+        if(!ex.shared){ ex.shared = true; ch = true; }
+        if(ch) updated++;
+        return;
+      }
       HISTORY.push({
         home: r.home, away: r.away,
         gh: +r.gh, ga: +r.ga, round: +r.round,
+        xgf, xga, league, match_date,
         shared: true, remoteId: r.id
       });
       added++;
     });
-    if(added) saveHistory();
+    if(added || updated) saveHistory();
     if(typeof markHistorySync === 'function') markHistorySync();
-    return { ok:true, added, total: rows.length };
+    return { ok:true, added, updated, total: rows.length };
   }catch(e){
     console.warn('Supabase: не удалось загрузить общие матчи.', e);
     return { ok:false, reason:'error', error:String(e) };
@@ -337,11 +383,25 @@ async function remoteLoadMyHistory(){
 }
 
 // Заменяет личную историю пользователя в облаке списком (перезапись всех строк пользователя).
+// Основной путь — атомарная RPC replace_my_history (удаление и вставка в одной транзакции).
+// Если SQL-миграция ещё не применена и RPC отвечает 404, откатываемся на прежние
+// DELETE + INSERT, чтобы сайт продолжал работать.
 async function remoteReplaceMyHistory(items){
   if(!remoteSignedIn()) throw new Error('Требуется вход в аккаунт');
   const withUser = (Array.isArray(items) ? items : []).map(m => ({
-    home: m.home, away: m.away, gh: +m.gh, ga: +m.ga, round: +m.round
+    home: m.home, away: m.away, gh: +m.gh, ga: +m.ga,
+    round: Number.isFinite(+m.round) && +m.round >= 1 ? Math.round(+m.round) : 1
   }));
+  const rpc = await remoteAuthFetch(REMOTE.url + '/rest/v1/rpc/replace_my_history', () => ({
+    method: 'POST',
+    headers: remoteHeaders(true),
+    body: JSON.stringify({ items: withUser })
+  }));
+  if(rpc.ok) return true;
+  if(rpc.status !== 404){
+    const data = await rpc.json().catch(() => ({}));
+    throw new Error((data.message || data.hint || 'Не удалось сохранить историю') + ' (' + rpc.status + ')');
+  }
   // 1) удалить текущие строки пользователя (RLS оставляет видимыми только его строки).
   //    Supabase требует WHERE-условие для DELETE; id=gte.0 покрывает все строки.
   const del = await remoteAuthFetch(
@@ -378,14 +438,27 @@ async function remoteLoadMyPredictions(){
 }
 
 // Заменяет прогнозы пользователя в облаке списком (перезапись всех прогнозов пользователя).
+// Основной путь — атомарная RPC replace_my_predictions с откатом на DELETE + INSERT
+// для проектов, где миграция ещё не применена.
 async function remoteReplaceMyPredictions(items){
   if(!remoteSignedIn()) throw new Error('Требуется вход в аккаунт');
   const withUser = (Array.isArray(items) ? items : []).map(p => ({
     home: p.home, away: p.away,
-    probs: JSON.stringify([+p.probs[0], +p.probs[1], +p.probs[2]]),
-    lh: Number.isFinite(+p.lh) ? +p.lh : null,
-    la: Number.isFinite(+p.la) ? +p.la : null
+    probs: [+p.probs[0], +p.probs[1], +p.probs[2]],
+    lh: (p.lh == null ? null : (Number.isFinite(+p.lh) ? +p.lh : null)),
+    la: (p.la == null ? null : (Number.isFinite(+p.la) ? +p.la : null))
   }));
+  const rpc = await remoteAuthFetch(REMOTE.url + '/rest/v1/rpc/replace_my_predictions', () => ({
+    method: 'POST',
+    headers: remoteHeaders(true),
+    body: JSON.stringify({ items: withUser })
+  }));
+  if(rpc.ok) return true;
+  if(rpc.status !== 404){
+    const data = await rpc.json().catch(() => ({}));
+    throw new Error((data.message || data.hint || 'Не удалось сохранить прогнозы') + ' (' + rpc.status + ')');
+  }
+  const legacy = withUser.map(p => Object.assign({}, p, { probs: JSON.stringify(p.probs) }));
   const del = await remoteAuthFetch(
     REMOTE.url + '/rest/v1/user_predictions?id=gte.0',
     () => ({ method: 'DELETE', headers: remoteHeaders(true) })
@@ -394,11 +467,11 @@ async function remoteReplaceMyPredictions(items){
     const data = await del.json().catch(() => ({}));
     throw new Error((data.message || data.hint || 'Не удалось очистить прогнозы') + ' (' + del.status + ')');
   }
-  if(withUser.length){
+  if(legacy.length){
     const ins = await remoteAuthFetch(REMOTE.url + '/rest/v1/user_predictions', () => ({
       method: 'POST',
       headers: Object.assign(remoteHeaders(true), { 'Prefer': 'return=minimal' }),
-      body: JSON.stringify(withUser)
+      body: JSON.stringify(legacy)
     }));
     if(!ins.ok){
       const data = await ins.json().catch(() => ({}));

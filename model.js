@@ -39,32 +39,75 @@ function lambdas(hi, ai, settings){
    чуть выше 1, если слабые/неизвестные — ниже 1. Флаг USE_SQUAD включает/выключает. */
 let USE_SQUAD = false;
 
-function playerRating(teamName, playerName, posTag){
+function playerRating(teamName, playerName, posTag, div){
   // явный рейтинг игрока, если есть
   const byTeam = (PLAYER_RATINGS && PLAYER_RATINGS[teamName]) || {};
   if(playerName && byTeam[playerName] !== undefined) return byTeam[playerName];
   // иначе базовая шкала по позиции; для ФНЛ — заниженная POS_BASE_FNL
-  const baseMap = (POS_BASE_FNL && divOf(DB.teams.find(t=>t.name===teamName)||{}) === 'fnl') ? POS_BASE_FNL : POS_BASE;
+  const teamDiv = div || divOf(DB.teams.find(t=>t.name===teamName)||{});
+  const baseMap = (POS_BASE_FNL && teamDiv === 'fnl') ? POS_BASE_FNL : POS_BASE;
   return baseMap[posTag] !== undefined ? baseMap[posTag] : 70;
 }
 
-// коррекция состава {corr}: фактическая сила 11 / базовая сила того же формата
+// сколько игроков каждой линии нужно по схеме (4-2-3-1 → 4 защитника, 5 полузащитников, 1 форвард)
+function formationCounts(formation){
+  const m = String(formation || '').match(/(\d)\s*-\s*(\d)\s*-\s*(\d)(?:\s*-\s*(\d))?/);
+  if(!m) return { def: 4, mid: 4, fwd: 2 };
+  const def = +m[1];
+  if(m[4] !== undefined) return { def, mid: (+m[2]) + (+m[3]), fwd: +m[4] };
+  return { def, mid: +m[2], fwd: +m[3] };
+}
+
+// стартовые 11 из заявки: 1 вратарь + линии по схеме, добор из остальных
+function startersFromLineup(team){
+  const rows = parseLineup(team.lineup);
+  const pools = { gk: [], def: [], mid: [], fwd: [] };
+  rows.forEach(r => {
+    const tag = (r.label || '').toUpperCase().replace(/[^А-ЯЁ]/g, '');
+    let key = 'mid';
+    if(/ВР/.test(tag)) key = 'gk';
+    else if(/ЗАЩ|ЦЗ|ДЕФ/.test(tag)) key = 'def';
+    else if(/НАП|АТАК|ФОРВ/.test(tag)) key = 'fwd';
+    r.names.forEach(name => pools[key].push({ name, pos: r.label }));
+  });
+  const need = formationCounts(team.formation);
+  const picked = [];
+  const take = (pool, n) => { pool.splice(0, n).forEach(x => picked.push(x)); };
+  take(pools.gk, 1);
+  take(pools.def, need.def);
+  take(pools.mid, need.mid);
+  take(pools.fwd, need.fwd);
+  if(picked.length < 11){
+    ['def', 'mid', 'fwd', 'gk'].forEach(k => {
+      if(picked.length >= 11) return;
+      take(pools[k], 11 - picked.length);
+    });
+  }
+  return picked.slice(0, 11);
+}
+
+// коррекция состава {corr}: сила стартовых 11 / базовая сила того же набора позиций.
+// Кэшируется по заявке и схеме: пересчёт на каждый матч матрицы не нужен.
+const __squadCache = new Map();
 function squadCorrection(teamIdx){
   const t = DB.teams[teamIdx];
-  const rows = parseLineup(t.lineup);
+  if(!t) return 1;
   const isFnl = divOf(t) === 'fnl';
+  const key = teamIdx + '|' + (t.lineup || '') + '|' + (t.formation || '');
+  const cached = __squadCache.get(key);
+  if(cached !== undefined) return cached;
   const baseMap = isFnl ? POS_BASE_FNL : POS_BASE;
+  const starters = startersFromLineup(t);
   let actual = 0, base = 0;
-  rows.forEach(r => {
-    const tag = (r.label||'').toUpperCase().trim();
-    // вратарей не считаем в силу атакующей коррекции (знак мало влияет) — но учитываем для баланса
-    r.names.forEach(nm => {
-      actual += playerRating(t.name, nm, tag);
-      base += baseMap[tag] !== undefined ? baseMap[tag] : 70;
-    });
+  starters.forEach(s => {
+    const tag = (s.pos || '').toUpperCase().trim();
+    actual += playerRating(t.name, s.name, tag, isFnl ? 'fnl' : 'rpl');
+    base += baseMap[tag] !== undefined ? baseMap[tag] : 70;
   });
-  if(!base) return 1;
-  return actual / base;
+  const corr = base ? actual / base : 1;
+  if(__squadCache.size > 500) __squadCache.clear();
+  __squadCache.set(key, corr);
+  return corr;
 }
 
 // применить к λ: сплющиваем коррекцию к единице, чтобы не доминировала над xG
@@ -77,14 +120,22 @@ function applySquad(lambda, teamIdx){
 }
 
 const MAXG = 10;
-function poissonArr(l){
+function poissonArr(l, maxG){
+  const top = Number.isFinite(maxG) ? maxG : MAXG;
   const a = []; let p = Math.exp(-l);
-  for(let k=0;k<=MAXG;k++){ a.push(p); p *= l/(k+1); }
+  for(let k=0;k<=top;k++){ a.push(p); p *= l/(k+1); }
   return a;
 }
 function matchProbs(lh, la, settings){
-  const ph = poissonArr(lh), pa = poissonArr(la);
-  const rho = (settings || DB.settings).dixonColes ?? -0.08;
+  // «хвост» распределения: для больших λ 10 голов мало, матрица обрезалась бы.
+  // Берём максимум из базы и правила «λ + 6σ», чтобы сумма вероятностей была близка к 1.
+  const lam = Math.max(0, Math.max(lh, la));
+  const top = Math.max(MAXG, Math.ceil(lam + 6 * Math.sqrt(Math.max(lam, 0.01))));
+  const ph = poissonArr(lh, top), pa = poissonArr(la, top);
+  // ρ Диксона–Коулза ограничиваем: за пределами ±0.3 модель даёт нефизичные вероятности
+  const rawRho = (settings || DB.settings || {}).dixonColes;
+  const rhoNum = rawRho == null ? -0.08 : +rawRho;
+  const rho = Number.isFinite(rhoNum) ? Math.max(-0.3, Math.min(0.3, rhoNum)) : -0.08;
   // корректирующий коэффициент Диксона–Коулза для низких счетов
   const dc = (i, j) => {
     if(i===0 && j===0) return 1 - lh*la*rho;
@@ -95,9 +146,9 @@ function matchProbs(lh, la, settings){
   };
   let pw=0, pd=0, pl=0, over=0, btts=0, best={p:0,h:0,a:0};
   const m = [];
-  for(let i=0;i<=MAXG;i++){
+  for(let i=0;i<=top;i++){
     m[i] = [];
-    for(let j=0;j<=MAXG;j++){
+    for(let j=0;j<=top;j++){
       const p = Math.max(0, ph[i]*pa[j]*dc(i,j)); m[i][j] = p;
       if(i>j) pw+=p; else if(i===j) pd+=p; else pl+=p;
       if(i+j>2.5) over+=p;
@@ -259,9 +310,16 @@ function simBuildSchedule(div){
   return [...first, ...first.map(rs => rs.map(([h, a]) => [a, h]))];
 }
 
-// разбор состава: «Вр: ...», «Защ: ...» → подпись + массив имён
+// разбор состава: «Вр: ...», «Защ: ...» → подпись + массив имён.
+// Поддерживается и формат подсказки «1. Вратарь — Фамилия».
+const LINEUP_POS = { 'вратарь': 'Вр', 'защитник': 'Защ', 'полузащитник': 'ПЗ', 'нападающий': 'Нап' };
 function parseLineup(lu){
   return (lu||'').split('\n').map(s=>{
+    const alt = s.match(/^\s*\d+\.\s*(Вратарь|Защитник|Полузащитник|Нападающий)\s*[—–-]\s*(.+)$/i);
+    if(alt){
+      const names = alt[2].split(',').map(x=>x.trim()).filter(Boolean);
+      return { label: LINEUP_POS[alt[1].toLowerCase()] || '', names };
+    }
     const parts = s.split(':');
     const label = (parts[0]||'').trim();
     const names = (parts[1]!==undefined ? parts[1] : s).split(',').map(x=>x.trim()).filter(Boolean);
@@ -315,7 +373,9 @@ function simPenalties(){
     if (Math.random() < 0.76) b++;
     if (i >= 4 && a !== b) return [a, b];
   }
-  while (a === b) { if (Math.random() < 0.76) a++; if (Math.random() < 0.76) b++; }
+  // предохранитель от бесконечного цикла при сломанном генераторе случайных чисел
+  let guard = 0;
+  while (a === b && guard++ < 50) { if (Math.random() < 0.76) a++; if (Math.random() < 0.76) b++; }
   return [a, b];
 }
 

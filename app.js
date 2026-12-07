@@ -1,10 +1,14 @@
-window.onerror = function(msg, src, line, col){
-  document.body.insertAdjacentHTML('afterbegin',
-    '<div style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#d7141a;color:#fff;padding:10px;font-family:monospace;font-size:13px">ОШИБКА JS, строка ' + line + ': ' + msg + '</div>');
+window.onerror = function(msg, src, line){
+  try{
+    const box = document.createElement('div');
+    box.setAttribute('style', 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#d7141a;color:#fff;padding:10px;font-family:monospace;font-size:13px');
+    box.textContent = 'ОШИБКА JS, строка ' + line + ': ' + msg;
+    document.body.prepend(box);
+  }catch(e){ /* до готовности DOM показать нечего */ }
 };
 const KEY = 'rpl2627_db_v18';
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = p => (p*100).toFixed(1)+'%';
 
 // Разрешены только https-адреса и локальные файлы assets/ — всё остальное
@@ -28,6 +32,7 @@ function validTeam(t){
   if(t.div != null && t.div !== 'rpl' && t.div !== 'fnl') return false;
   if(t.mod != null && !Number.isFinite(+t.mod)) return false;
   if(t.logo && !safeUrl(t.logo)) return false;
+  if(t.color && !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(t.color))) return false;
   return true;
 }
 
@@ -123,7 +128,15 @@ if(DB.__squadsDirty){
   delete DB.__squadsDirty;
   try{ localStorage.setItem(KEY, JSON.stringify(DB)); }catch(e){ /* квота — не критично */ }
 }
-function saveDB(){ localStorage.setItem(KEY, JSON.stringify(DB)); }
+function saveDB(){
+  try{
+    localStorage.setItem(KEY, JSON.stringify(DB));
+    return true;
+  }catch(e){
+    console.warn('Аналитика РПЛ: не удалось сохранить базу в localStorage.', e);
+    return false;
+  }
+}
 function showDbResetNotice(){
   if(!window.__dbWasReset) return;
   window.__dbWasReset = false;
@@ -257,10 +270,12 @@ function setAuthMode(mode){
   const msg = document.getElementById('authMsg');
   if(msg){ msg.textContent = ''; msg.className = 'auth-msg'; }
 }
+let __authReturnFocus = null;
 function openAuth(mode){
   setAuthMode(mode);
   const m = document.getElementById('authModal');
   if(!m) return;
+  __authReturnFocus = document.activeElement;
   m.hidden = false;
   const em = document.getElementById('authEmail');
   if(em) setTimeout(() => em.focus(), 30);
@@ -270,7 +285,22 @@ function closeAuth(){
   if(m) m.hidden = true;
   const msg = document.getElementById('authMsg');
   if(msg){ msg.textContent = ''; msg.className = 'auth-msg'; }
+  if(__authReturnFocus && document.contains(__authReturnFocus)){
+    try{ __authReturnFocus.focus(); }catch(e){ /* элемент мог исчезнуть */ }
+  }
+  __authReturnFocus = null;
 }
+// Модалка входа: удерживаем Tab внутри диалога, пока он открыт.
+document.addEventListener('keydown', function(e){
+  const m = document.getElementById('authModal');
+  if(!m || m.hidden || e.key !== 'Tab') return;
+  const focusable = [...m.querySelectorAll('button, input, select, textarea, [href]')]
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if(!focusable.length) return;
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+  else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+});
 async function submitAuth(){
   const email = (document.getElementById('authEmail')?.value || '').trim();
   const pass = document.getElementById('authPass')?.value || '';
@@ -386,7 +416,7 @@ function whyBlock(hi, ai, r){
       ${row('<b>λ на выходе</b>', '<b>' + f(b.lh) + '</b>', '<b>' + f(b.la) + '</b>')}
     </table>
     <p class="note">Цепочка: ${esc(chainH)} = ${f(b.lh)} у хозяев · ${esc(chainA)} = ${f(b.la)} у гостей.
-      Средняя атака лиги L = ${f(b.L)}${b.dynamic ? ' · сила по форме (USE_DYNAMIC)' : ''}${typeof USE_SQUAD !== 'undefined' && USE_SQUAD ? ' · состав учтён (USE_SQUAD)' : ''}.
+      Средняя атака лиги L = ${f(b.L)}${b.dynamic ? ' · сила по форме' : ''}${typeof USE_SQUAD !== 'undefined' && USE_SQUAD ? ' · состав учтён' : ''}.
       Диксон–Коулз ρ = ${f(b.rho)}.</p>
     <div class="odds-row">
       <span class="tile-odd"><b>${odd(b.odds.pw)}</b> П1 · ${pctf(b.probs.pw)}</span>
@@ -437,10 +467,10 @@ function calcRun(){
     <h3 class="match-title">${esc(H.name)} — ${esc(A.name)}</h3>
     <button class="btn alt" id="savePredBtn">Сохранить прогноз</button>
     <div class="grid">
-      <div class="info team-box" style="border-left-color:${esc(H.color||'#2a7de0')}"><img class="crest" style="width:40px;height:40px" src="${esc(H.logo)}" onerror="this.style.display='none'"><b>${esc(H.name)}</b> (дома)<br>
+      <div class="info team-box" style="border-left-color:${esc(H.color||'#2a7de0')}"><img class="crest" style="width:40px;height:40px" width="40" height="40" alt="" src="${esc(H.logo)}" data-crest-color="${esc(H.color||'#2a7de0')}"><b>${esc(H.name)}</b> (дома)<br>
         Тренер: ${esc(H.coach)||'—'}<br>Схема: ${esc(H.formation)||'—'}<br>
         Тактика: ${esc(H.tactic)||'—'}</div>
-      <div class="info team-box" style="border-left-color:${esc(A.color||'#2a7de0')}"><img class="crest" style="width:40px;height:40px" src="${esc(A.logo)}" onerror="this.style.display='none'"><b>${esc(A.name)}</b> (в гостях)<br>
+      <div class="info team-box" style="border-left-color:${esc(A.color||'#2a7de0')}"><img class="crest" style="width:40px;height:40px" width="40" height="40" alt="" src="${esc(A.logo)}" data-crest-color="${esc(A.color||'#2a7de0')}"><b>${esc(A.name)}</b> (в гостях)<br>
         Тренер: ${esc(A.coach)||'—'}<br>Схема: ${esc(A.formation)||'—'}<br>
         Тактика: ${esc(A.tactic)||'—'}</div>
     </div>
@@ -477,12 +507,14 @@ function calcRun(){
 /* ================== БАЗА КОМАНД ================== */
 function loadForm(i){
   const t = DB.teams[i];
-  $('#tName').value = t.name; $('#tCoach').value = t.coach; $('#tFormation').value = t.formation;
-  $('#tColor').value = t.color; $('#tXgf').value = t.xgf; $('#tXga').value = t.xga;
-  $('#tMod').value = t.mod; $('#tTactic').value = t.tactic; $('#tLineup').value = t.lineup;
+  if(!t) return;
+  $('#tName').value = t.name || ''; $('#tCoach').value = t.coach || ''; $('#tFormation').value = t.formation || '';
+  $('#tColor').value = t.color || ''; $('#tXgf').value = t.xgf; $('#tXga').value = t.xga;
+  $('#tMod').value = t.mod; $('#tTactic').value = t.tactic || ''; $('#tLineup').value = t.lineup || '';
 }
 function saveTeam(){
   const i = +$('#teamSel').value, t = DB.teams[i];
+  if(!t){ alert('Команда не выбрана — обновите страницу.'); return; }
   const name = $('#tName').value.trim();
   const xgf = parseFloat($('#tXgf').value);
   const xga = parseFloat($('#tXga').value);
@@ -503,8 +535,9 @@ function saveTeam(){
   t.mod = mod;
   t.tactic = $('#tTactic').value.trim();
   t.lineup = $('#tLineup').value;
-  saveDB(); DB.probs = null; refreshAll();
-  alert('Команда сохранена, базы пересчитаны');
+  DB.probs = null; refreshAll();
+  if(saveDB()) alert('Команда сохранена, базы пересчитаны');
+  else alert('Команда изменена, но сохранить в браузере не удалось: хранилище переполнено. Изменения исчезнут после перезагрузки.');
 }
 function renderBase(){
   if(!$('#forms').options.length) $('#forms').innerHTML = Object.keys(FORMATIONS).map(f=>`<option value="${f}">`).join('');
@@ -520,7 +553,7 @@ function renderBase(){
       <th>xG за</th><th>xG против</th><th>Модификатор</th><th>Адаптация</th></tr>` +
     DB.teams.map((t,i)=>`<tr>
       <td>${i+1}</td>
-      <td class="l"><img class="crest" src="${esc(t.logo)}" onerror="this.outerHTML='<span class=&quot;dot&quot; style=&quot;background:${esc(t.color)}&quot;></span>'">${esc(t.name)}</td>
+      <td class="l"><img class="crest" src="${esc(t.logo)}" alt="" data-crest-color="${esc(t.color)}">${esc(t.name)}</td>
       <td class="l">${esc(t.coach)||'—'}</td>
       <td>${esc(t.formation)||'—'}</td>
       <td>${t.xgf.toFixed(2)}</td><td>${t.xga.toFixed(2)}</td><td>${t.mod.toFixed(2)}</td><td>${t.adapt ? t.adapt + ' сезон' + (t.adapt > 1 ? 'а' : '') : '—'}</td>
@@ -621,9 +654,22 @@ function crestImg(t, size){
   const src = t ? safeUrl(t.logo) : '';
   if(!src)
     return `<span class="dot" style="background:${t ? esc(t.color||'#8a97b5') : '#8a97b5'};width:${size-4}px;height:${size-4}px"></span>`;
-  return `<img class="crest" style="width:${size}px;height:${size}px" src="${esc(src)}" ` +
-    `onerror="this.outerHTML='<span class=&quot;dot&quot; style=&quot;background:${esc(t.color)}&quot;></span>'">`;
+  return `<img class="crest" style="width:${size}px;height:${size}px" width="${size}" height="${size}" alt="" src="${esc(src)}" ` +
+    `data-crest-color="${esc(t.color||'#8a97b5')}">`;
 }
+
+// Битые логотипы заменяем цветным кружком. Обработчик error не всплывает,
+// поэтому слушаем на фазе перехвата; inline onerror больше не нужен.
+document.addEventListener('error', function(e){
+  const img = e.target;
+  if(!img || img.tagName !== 'IMG' || !img.classList || !img.classList.contains('crest')) return;
+  const color = img.getAttribute('data-crest-color') || '#8a97b5';
+  const span = document.createElement('span');
+  span.className = 'dot';
+  span.style.background = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color) ? color : '#8a97b5';
+  if(img.style.width){ span.style.width = img.style.width; span.style.height = img.style.height || img.style.width; }
+  img.replaceWith(span);
+}, true);
 
 function fillH2H(){
   const a = $('#h2hA').value, b = $('#h2hB').value;
@@ -1324,8 +1370,7 @@ $('#relegBtn').onclick = relegRun;
 
 /* ================== ВАЛИДАЦИЯ И КАЛИБРОВКА (переключатели/история) ================== */
 function toggleView(){
-  if($('#useDyn')) $('#useDyn').checked = !!USE_DYNAMIC;
-  if($('#useSquad')) $('#useSquad').checked = !!USE_SQUAD;
+  if($('#useAdv')) $('#useAdv').checked = !!USE_ADV;
 }
 function fillVSel(){
   if(!$('#vHome')) return;
@@ -1342,6 +1387,7 @@ function renderMetrics(){
   const m = validationMetrics();
   let html = `<p class="note">Матчей в базе: <b>${m.n}</b>${m.skipped ? ` · пропущено: ${m.skipped}` : ''}</p>`;
   if(m.n){
+    html += `<p class="note">Метрики ниже — in-sample: прогноз для каждого матча считается по всей истории, включая сам матч, поэтому они завышены. Честное качество на новых матчах — в разделе «Сравнение моделей».</p>`;
     html += `<div class="metric-grid">
       <div class="metric"><div class="m-label">Точность исходов</div><div class="m-value">${(m.acc*100).toFixed(1)}%</div></div>
       <div class="metric"><div class="m-label">Log-loss</div><div class="m-value">${m.logLoss.toFixed(3)}</div></div>
@@ -1381,15 +1427,6 @@ function renderMetrics(){
 }
 
 /* ---------- СРАВНЕНИЕ МОДЕЛЕЙ И ГРАФИКИ ---------- */
-// метрики с временно включёнными функциями модели (флаги восстанавливаются)
-function metricsWith(dyn, squad){
-  const d = USE_DYNAMIC, s = USE_SQUAD;
-  USE_DYNAMIC = !!dyn; USE_SQUAD = !!squad;
-  const m = validationMetrics();
-  USE_DYNAMIC = d; USE_SQUAD = s;
-  return m;
-}
-
 function svgRoundAccuracy(rounds){
   if(!rounds || rounds.length < 2) return '<p class="note">Нужно минимум два тура с результатами.</p>';
   const W=560, H=200, L=38, R=12, T=14, B=26;
@@ -1450,12 +1487,12 @@ function renderCharts(m){
 
 function renderModelCompare(){
   const el = $('#modelCompare');
-  if(!el || typeof validationMetrics !== 'function') return;
+  if(!el || typeof backtestModelVariant !== 'function') return;
   const variants = [
-    ['Базовая', metricsWith(false,false)],
-    ['+ динамический xG', metricsWith(true,false)],
-    ['+ сила состава', metricsWith(false,true)],
-    ['+ динамика и состав', metricsWith(true,true)]
+    ['Базовая', backtestModelVariant(false,false)],
+    ['+ динамический xG', backtestModelVariant(true,false)],
+    ['+ сила состава', backtestModelVariant(false,true)],
+    ['Продвинутая (форма + состав)', backtestModelVariant(true,true)]
   ];
   const base = variants[0][1];
   if(!base || !base.n){ el.innerHTML = '<p class="note">Нужны матчи с известными результатами.</p>'; renderCharts(base); return; }
@@ -1465,7 +1502,7 @@ function renderModelCompare(){
     '<tr><th class="l">Модель</th><th>Матчей</th><th>Точность</th><th>Log-loss</th><th>Brier</th></tr>' +
     variants.map(([name,m]) => `<tr><td class="l">${name}${m === best[1] ? ' ★' : ''}</td><td>${m.n || 0}</td>` +
       `<td>${m.n ? (m.acc*100).toFixed(1)+'%' : '—'}</td><td>${m.n ? m.logLoss.toFixed(3) : '—'}</td><td>${m.n ? m.brier.toFixed(3) : '—'}</td></tr>`).join('') +
-    '</table><p class="note">★ — лучший log-loss на вашей истории матчей. Все варианты считаются по одной и той же базе.</p>';
+    '</table><p class="note">★ — лучший log-loss. Прогнозы на каждый матч считаются только по уже сыгранным матчам — так видны реальные результаты модели на будущих матчах, без подглядывания. Базовая модель всегда считает по статичным xG.</p>';
   renderCharts(base);
 }
 function renderCalibNow(){
@@ -1553,6 +1590,10 @@ async function renderAdminSync(){
   }
 }
 
+function fmtXg(xgf, xga){
+  const f = v => (Number.isFinite(+v) ? (+v).toFixed(2) : '—');
+  return f(xgf) + ' : ' + f(xga);
+}
 async function renderAdmin(){
   if(!$('#adminStatus')) return;
   renderAdminSync();
@@ -1579,8 +1620,8 @@ async function renderAdmin(){
   try{
     const rows = await remoteLoadMatches();
     if(!rows.length){ list.innerHTML = '<p class="note">В облаке пока нет матчей.</p>'; return; }
-    list.innerHTML = '<table><tr><th>ID</th><th class="l">Матч</th><th>Счёт</th><th>Тур</th><th></th></tr>' +
-      rows.map(r => `<tr><td>${r.id}</td><td class="l">${esc(r.home)} — ${esc(r.away)}</td><td>${r.gh}:${r.ga}</td><td>${r.round}</td><td>${isAdmin ? `<button class="btn danger" data-del="${r.id}">Удалить</button>` : ''}</td></tr>`).join('') +
+list.innerHTML = '<table><tr><th>ID</th><th class="l">Матч</th><th>Счёт</th><th>xG (дом:гости)</th><th>Лига</th><th>Дата</th><th>Тур</th><th></th></tr>' +
+      rows.map(r => `<tr><td>${r.id}</td><td class="l">${esc(r.home)} — ${esc(r.away)}</td><td>${r.gh}:${r.ga}</td><td>${fmtXg(r.xgf, r.xga)}</td><td>${esc(r.league || '—')}</td><td>${esc(r.match_date || '—')}</td><td>${r.round}</td><td>${isAdmin ? `<button class="btn danger" data-del="${r.id}">Удалить</button>` : ''}</td></tr>`).join('') +
       '</table>';
     list.querySelectorAll('[data-del]').forEach(btn => {
       btn.onclick = async () => {
@@ -1673,18 +1714,22 @@ function renderHistory(){
   const el = $('#vList');
   if(!el){ renderRound(); return; }
   if(typeof HISTORY === 'undefined' || !HISTORY.length){
-    el.innerHTML = '<p class="note">Пока нет внесённых матчей.</p>';
+    const warn = HISTORY_SYNC_ERROR
+      ? `<p class="note" style="color:#d7141a">Не удалось получить общую базу: ${esc(HISTORY_SYNC_ERROR)}. Проверьте соединение и обновите страницу.</p>`
+      : '';
+    el.innerHTML = warn + '<p class="note">Пока нет внесённых матчей.</p>';
     renderRound();
     return;
   }
-  const shared = HISTORY.filter(m=>m && m.shared).length;
+const shared = HISTORY.filter(m=>m && m.shared).length;
   const local = HISTORY.length - shared;
-  const head = '<tr><th>#</th><th class="l">Дома</th><th class="l">Гости</th><th>Счёт</th><th>Тур</th><th>Источник</th></tr>';
+  const head = '<tr><th>#</th><th class="l">Дома</th><th class="l">Гости</th><th>Счёт</th><th>xG</th><th>Тур</th><th>Источник</th></tr>';
   const rows = HISTORY.slice().reverse().map((m,i)=>{
     const badge = m && m.shared
       ? '<span class="src-badge src-shared">общий</span>'
       : '<span class="src-badge src-local">мой</span>';
-    return `<tr><td>${HISTORY.length-i}</td><td class="l">${esc(m.home)}</td><td class="l">${esc(m.away)}</td><td>${m.gh}:${m.ga}</td><td>${m.round ?? '-'}</td><td>${badge}</td></tr>`;
+    const xg = (m && Number.isFinite(+m.xgf) && Number.isFinite(+m.xga)) ? fmtXg(m.xgf, m.xga) : '<span class="muted">—</span>';
+    return `<tr><td>${HISTORY.length-i}</td><td class="l">${esc(m.home)}</td><td class="l">${esc(m.away)}</td><td>${m.gh}:${m.ga}</td><td>${xg}</td><td>${m.round ?? '-'}</td><td>${badge}</td></tr>`;
   }).join('');
   el.innerHTML = `<p class="note">Всего матчей: <b>${HISTORY.length}</b> · общих: <b>${shared}</b> · моих: <b>${local}</b></p><table>${head}${rows}</table>`;
   renderRound();
@@ -1707,6 +1752,8 @@ let HISTORY_AT = (() => {
     return t ? new Date(t) : null;
   }catch(e){ return null; }
 })();
+// последняя ошибка загрузки общей базы: показываем её в пустом списке истории
+let HISTORY_SYNC_ERROR = null;
 function markHistorySync(){
   HISTORY_AT = new Date();
   try{ localStorage.setItem('rpl_history_sync_at', HISTORY_AT.toISOString()); }catch(e){}
@@ -2319,7 +2366,15 @@ function stepRound(dir){
   const rounds = roundSet(roundDiv);
   const i = rounds.indexOf(roundNum);
   const next = rounds[Math.max(0, Math.min(rounds.length - 1, i + dir))];
-  if(next !== undefined && next !== roundNum){ roundNum = next; renderRound(); }
+  if(next !== undefined && next !== roundNum){ roundNum = next; resetRoundStatusFilter(); renderRound(); }
+}
+
+// при смене тура фильтр статуса сбрасывается, иначе «предстоящие» переезжают в другой тур
+function resetRoundStatusFilter(){
+  if(roundStatusFilter === 'all') return;
+  roundStatusFilter = 'all';
+  document.querySelectorAll('#roundFilter [data-status]')
+    .forEach(x => x.classList.toggle('active', x.dataset.status === 'all'));
 }
 
 if($('#roundLeague')){
@@ -2333,7 +2388,7 @@ if($('#roundLeague')){
     });
   });
 }
-if($('#roundSel')) $('#roundSel').addEventListener('change', e => { roundNum = +e.target.value; roundTouched = true; renderRound(); });
+if($('#roundSel')) $('#roundSel').addEventListener('change', e => { roundNum = +e.target.value; roundTouched = true; resetRoundStatusFilter(); renderRound(); });
 if($('#roundPrev')) $('#roundPrev').addEventListener('click', () => stepRound(-1));
 if($('#roundNext')) $('#roundNext').addEventListener('click', () => stepRound(1));
 
@@ -2440,8 +2495,7 @@ function bindValidation(){
     out.innerHTML = line(res.rpl, 'РПЛ') + line(res.fnl, 'ФНЛ');
     if(res.ok){ saveDB(); refreshAll(); }
   };
-  if($('#useDyn')) $('#useDyn').onchange = e => { USE_DYNAMIC = e.target.checked; DB.probs = null; refreshAll(); };
-  if($('#useSquad')) $('#useSquad').onchange = e => { USE_SQUAD = e.target.checked; DB.probs = null; refreshAll(); };
+  if($('#useAdv')) $('#useAdv').onchange = e => { setUseAdv(e.target.checked); DB.probs = null; refreshAll(); };
 }
 bindValidation(); fillVSel(); toggleView(); renderMetrics(); renderHistory(); bindAdmin(); fillAdminSelects();
 renderAccount(); refreshAdminRole();
@@ -2665,8 +2719,12 @@ fillVSel(); toggleView(); renderMetrics(); renderHistory(); renderCalibNow(); re
 refreshAll();
 showDbResetNotice();
 remoteMergeMatches().then(r => {
-  if(r && r.ok && r.added){
-    renderMetrics(); renderHistory(); renderPredictions();
+  if(r && r.ok){
+    HISTORY_SYNC_ERROR = null;
+    if(r.added){ renderMetrics(); renderHistory(); renderPredictions(); }
+  } else if(r && r.reason === 'error'){
+    HISTORY_SYNC_ERROR = r.error ? String(r.error.message || r.error) : 'нет связи с сервером';
+    renderHistory();
   }
   if(typeof renderAdmin === 'function') renderAdmin();
 });

@@ -14,16 +14,18 @@ const types = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.csv': 'text/csv; charset=utf-8'
+  '.csv': 'text/csv; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8'
 };
 
-// Базовые заголовки безопасности. inline-стили и inline-обработчики (onerror у крестов)
-// в проекте используются, поэтому 'unsafe-inline' оставлен, но внешние скрипты запрещены.
+// Базовые заголовки безопасности. inline-стили в проекте используются,
+// поэтому style-src оставляет 'unsafe-inline'; скрипты — только свои файлы.
 const CSP = [
   "default-src 'self'",
   "img-src 'self' https: data:",
   "style-src 'self' 'unsafe-inline'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self'",
   "connect-src 'self' https://aehvmcpszveuathludyl.supabase.co wss://aehvmcpszveuathludyl.supabase.co",
   "font-src 'self' data:",
   "base-uri 'none'",
@@ -39,7 +41,15 @@ const securityHeaders = {
 };
 
 createServer(async (req, res) => {
-  let file = decodeURIComponent((req.url || '/').split('?')[0]).replace(/\\/g, '/');
+  let file;
+  try {
+    file = decodeURIComponent((req.url || '/').split('?')[0]).replace(/\\/g, '/');
+  } catch {
+    // битый процентный escape (%%) — это ошибка клиента, а не падение сервера
+    res.writeHead(400, Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, securityHeaders));
+    res.end('bad request');
+    return;
+  }
   if (file === '/') file = '/index.html';
   // запрещаем выход за пределы каталога сайта
   const safe = normalize(file).replace(/\\/g, '/');
@@ -52,7 +62,7 @@ createServer(async (req, res) => {
     const data = await readFile(join(root, safe));
     const type = types[extname(safe).toLowerCase()] || 'application/octet-stream';
     const headers = Object.assign({ 'Content-Type': type }, securityHeaders);
-    if (type.startsWith('text/html')) headers['Cache-Control'] = 'no-cache';
+    headers['Cache-Control'] = type.startsWith('text/html') ? 'no-cache' : 'public, max-age=300';
     res.writeHead(200, headers);
     res.end(data);
   } catch {

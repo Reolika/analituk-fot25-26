@@ -1,10 +1,13 @@
 // Сбор сезонной статистики игроков со страниц Championat.
 // На странице игрока таблица матчей: Тур, Дата, Матч, Счет, Гол, Пас, Сейвы, ПГ, ЖК, 2ЖК, КК, АГ, Мин, Оц.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36';
-const DATA = 'C:/Users/Admin/Desktop/сайты прототипы/scripts';
-const squads = JSON.parse(readFileSync(DATA + '/squads-championat.json', 'utf8'));
+const DATA = HERE;
+const squads = JSON.parse(readFileSync(join(DATA, 'squads-championat.json'), 'utf8'));
 
 const tasks = [];
 for (const club of squads) {
@@ -30,7 +33,7 @@ function parseMatches(html) {
     const tds = [...tr.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map(m =>
       m[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
     );
-    if (tds.length < 13) continue;
+    if (tds.length < 14) continue;
     rows.push({
       goals: Number(tds[5]) || 0,
       assists: Number(tds[6]) || 0,

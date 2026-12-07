@@ -1,9 +1,12 @@
 // Загрузка player-stats.json в таблицу player_stats через временную RPC-функцию.
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 const URL_BASE = 'https://aehvmcpszveuathludyl.supabase.co';
 const KEY = 'sb_publishable_S80yFrrAjgZeql8VxgTWMg_GLTCBNoD';
-const rows = JSON.parse(readFileSync('C:/Users/Admin/Desktop/сайты прототипы/scripts/player-stats.json', 'utf8'))
+const rows = JSON.parse(readFileSync(join(HERE, 'player-stats.json'), 'utf8'))
   .filter(p => p && p.id)
   .map(p => ({
     player_id: p.id,
@@ -32,3 +35,7 @@ const res = await fetch(URL_BASE + '/rest/v1/rpc/load_player_stats', {
 
 const text = await res.text();
 console.log('HTTP', res.status, text.slice(0, 200));
+if(!res.ok){
+  console.error('RPC load_player_stats завершилась ошибкой — данные не загружены.');
+  process.exit(1);
+}

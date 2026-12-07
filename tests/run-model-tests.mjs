@@ -46,7 +46,15 @@ vm.runInContext(scriptMatch[1], sandbox, { filename: 'test.html inline' });
 const text = output.text || '';
 const lines = text.split('\n').filter(line => /✔|✗|FAIL|✅|❌/.test(line));
 const failed = (text.match(/FAIL|❌/g) || []).length;
+const checks = (text.match(/✅|❌/g) || []).length;
 
 console.log(text.trim() || '(нет вывода)');
-console.log('\nпровалов: ' + failed);
+console.log('\nпроверок: ' + checks + ', провалов: ' + failed);
+
+// Пустой вывод означает, что тесты не выполнились (изменили test.html или сломали
+// инлайн-скрипт). Это ошибка, а не «зелёный» прогон.
+if(checks < 10){
+  console.error('Проверок слишком мало (' + checks + '): тесты модели не выполнились.');
+  process.exit(1);
+}
 process.exit(failed ? 1 : 0);
